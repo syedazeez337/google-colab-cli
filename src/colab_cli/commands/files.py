@@ -26,12 +26,16 @@ from typing_extensions import Annotated
 from colab_cli.contents import ContentsClient
 
 
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
 def _split_windows_args(tail: str) -> list[str]:
     """Parse Windows command-line arguments preserving backslashes and quotes."""
     tail = tail.strip()
     if not tail:
         return []
-    if sys.platform == "win32":
+    if os.name == "nt":
         import ctypes
         from ctypes import wintypes
 
@@ -118,7 +122,7 @@ def _parse_windows_editor(editor: str) -> list[str]:
 
 def _resolve_windows_editor() -> Optional[str]:
     """Normalize VISUAL/EDITOR into a shlex-safe command string for click.edit on Windows."""
-    if sys.platform != "win32":
+    if not _is_windows():
         return None
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
     if not editor or not editor.strip():

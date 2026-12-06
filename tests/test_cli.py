@@ -780,7 +780,7 @@ def test_resolve_windows_editor_normalizes_backslashes(monkeypatch, tmp_path):
     import shlex
     from colab_cli.commands import files
 
-    monkeypatch.setattr(files.sys, "platform", "win32")
+    monkeypatch.setattr(files, "_is_windows", lambda: True)
     monkeypatch.delenv("VISUAL", raising=False)
     monkeypatch.setenv("EDITOR", r"C:\Tools\code.cmd --wait")
     parsed = shlex.split(files._resolve_windows_editor())
