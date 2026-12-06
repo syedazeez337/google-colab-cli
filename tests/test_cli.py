@@ -557,14 +557,17 @@ def _extract_command_names(help_output: str) -> list[str]:
             continue
         if in_commands:
             stripped = line.strip()
-            if stripped.startswith("╰") or stripped.startswith("`"):
+            if stripped.startswith(("╰", "└", "`", "+")):
                 break
-            # Lines look like:  "│ help        Show help for a command. │"
-            # Strip the rich box characters.
-            inner = stripped.strip("│").strip()
-            if not inner:
+            if not (stripped.startswith("│") and stripped.endswith("│")):
                 continue
-            tok = inner.split()[0]
+            # Command lines start with a single leading space inside the box:
+            # "│ help        Show help for a command. │"
+            # Wrapped description lines have multiple leading spaces.
+            inner_raw = stripped[1:-1]
+            if not inner_raw.startswith(" ") or inner_raw.startswith("  "):
+                continue
+            tok = inner_raw.strip().split()[0]
             names.append(tok)
     return names
 
@@ -731,6 +734,58 @@ def test_cli_edit_with_changes(
     mock_contents_class.return_value.download.assert_called_once()
     mock_contents_class.return_value.upload.assert_called_once()
     assert "Edited and uploaded 'remote.txt'" in result.output
+
+
+@patch("colab_cli.commands.files.ContentsClient")
+@patch("click.edit")
+def test_cli_edit_missing_remote_file_starts_empty(
+    mock_edit, mock_contents_class, mock_store, mock_common_state
+):
+    mock_store.get.return_value = MagicMock()
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_contents_class.return_value.download.side_effect = FileNotFoundError("404")
+
+    def write_new(filename, **kwargs):
+        with open(filename, "w", encoding="utf-8") as f:
+            f.write("brand new")
+
+    mock_edit.side_effect = write_new
+    result = runner.invoke(app, ["edit", "-s", "s1", "new.txt"])
+
+    assert result.exit_code == 0
+    mock_contents_class.return_value.upload.assert_called_once()
+
+
+@patch("colab_cli.commands.files.ContentsClient")
+@patch("click.edit")
+def test_cli_edit_download_network_error_fails_cleanly(
+    mock_edit, mock_contents_class, mock_store, mock_common_state
+):
+    mock_store.get.return_value = MagicMock()
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_contents_class.return_value.download.side_effect = RuntimeError("502 Bad Gateway")
+
+    result = runner.invoke(app, ["edit", "-s", "s1", "remote.txt"])
+
+    assert result.exit_code == 1
+    assert "Download failed" in result.output
+    mock_edit.assert_not_called()
+    mock_contents_class.return_value.upload.assert_not_called()
+
+
+def test_resolve_windows_editor_normalizes_backslashes(monkeypatch, tmp_path):
+    from colab_cli.commands import files
+
+    monkeypatch.setattr(files.sys, "platform", "win32")
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.setenv("EDITOR", r"C:\Tools\code.cmd --wait")
+    assert files._resolve_windows_editor() == "C:/Tools/code.cmd --wait"
+
+    exe = tmp_path / "My Editor" / "edit.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"")
+    monkeypatch.setenv("EDITOR", str(exe))
+    assert files._resolve_windows_editor() == f'"{str(exe).replace(chr(92), "/")}"'
 
 
 def _make_400_error(message="Bad Request"):

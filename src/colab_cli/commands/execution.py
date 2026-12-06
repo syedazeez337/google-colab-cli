@@ -407,7 +407,7 @@ def repl(
             raise typer.Exit(1)
         raise e
 
-    if not is_stdin_tty():
+    if not (is_stdin_tty() and is_stdout_tty()):
         code = sys.stdin.read()
         if not code.strip():
             raise typer.Exit(0)

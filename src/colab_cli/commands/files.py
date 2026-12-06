@@ -15,12 +15,26 @@
 import click
 import hashlib
 import os
+import sys
 import tempfile
 import typer
 from typing import Optional
 from typing_extensions import Annotated
 
 from colab_cli.contents import ContentsClient
+
+
+def _resolve_windows_editor() -> Optional[str]:
+    """Normalize VISUAL/EDITOR for click.edit's POSIX shlex.split on Windows."""
+    if sys.platform != "win32":
+        return None
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
+    if not editor or "\\" not in editor:
+        return None
+    stripped = editor.strip()
+    if os.path.isfile(stripped):
+        return f'"{stripped.replace(os.sep, "/")}"'
+    return stripped.replace("\\", "/")
 
 
 def ls(
@@ -154,18 +168,25 @@ def edit(
 
     _, ext = os.path.splitext(remote_path)
 
-    with tempfile.NamedTemporaryFile(suffix=ext) as tf:
-        local_path = tf.name
+    with tempfile.TemporaryDirectory(prefix="colab-edit-") as tmpdir:
+        local_path = os.path.join(tmpdir, f"edit{ext}")
 
         try:
             contents.download(remote_path, local_path)
-        except Exception:
-            # If download fails, assume file doesn't exist and start empty
-            pass
+        except FileNotFoundError:
+            with open(local_path, "wb"):
+                pass
+        except Exception as e:
+            typer.echo(f"[colab] Download failed: {e}", err=True)
+            raise typer.Exit(1)
 
         hash_before = get_file_hash(local_path)
 
-        click.edit(filename=local_path)
+        editor = _resolve_windows_editor()
+        if editor is not None:
+            click.edit(filename=local_path, editor=editor)
+        else:
+            click.edit(filename=local_path)
 
         hash_after = get_file_hash(local_path)
 

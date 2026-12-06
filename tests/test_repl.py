@@ -99,8 +99,9 @@ def test_cli_repl_interactive(
 
     mock_common_state.resolve_session.return_value = "s1"
 
-    # Mock is_stdin_tty to True to follow the interactive path
+    # Mock both stdin and stdout as TTYs to follow the interactive path
     mocker.patch("colab_cli.commands.execution.is_stdin_tty", return_value=True)
+    mocker.patch("colab_cli.commands.execution.is_stdout_tty", return_value=True)
 
     # Simulate TTY for interactive REPL
     with patch("colab_cli.repl.ColabREPL") as mock_repl_class:
@@ -108,6 +109,28 @@ def test_cli_repl_interactive(
         mock_repl_class.return_value.run.return_value = None
         runner.invoke(app, ["repl", "-s", "s1"])
         assert mock_repl_class.called
+
+
+def test_cli_repl_redirected_stdout_uses_non_interactive(
+    mock_runtime_class, mock_store, mock_common_state, mocker
+):
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.url = "http://url"
+    mock_session.token = "token"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_runtime_class.return_value.execute_code.return_value = [{"text": "42"}]
+
+    mocker.patch("colab_cli.commands.execution.is_stdin_tty", return_value=True)
+    mocker.patch("colab_cli.commands.execution.is_stdout_tty", return_value=False)
+
+    with patch("colab_cli.repl.ColabREPL") as mock_repl_class:
+        result = runner.invoke(app, ["repl", "-s", "s1"], input="print(42)")
+        assert result.exit_code == 0
+        mock_repl_class.assert_not_called()
 
 
 def test_cli_repl_piped(mock_runtime_class, mock_store, mock_common_state):

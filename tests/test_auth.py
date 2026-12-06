@@ -989,7 +989,12 @@ def test_clear_oauth_token_timeout_does_not_delete_after_timeout(
     mocker.patch("colab_cli.auth.sys.platform", "linux")
     mocker.patch("colab_cli.auth.KEYRING_TIMEOUT_SECONDS", 0.05)
 
-    backend = MagicMock(spec=SecretService.Keyring)
+    class _FakeSecretServiceKeyring(SecretService.Keyring):
+        priority = 0
+        preferred_collection = None
+
+    backend = _FakeSecretServiceKeyring()
+    backend.delete_password = MagicMock()
     m_keyring = mocker.patch("colab_cli.auth.keyring")
     m_keyring.get_keyring.return_value = backend
 

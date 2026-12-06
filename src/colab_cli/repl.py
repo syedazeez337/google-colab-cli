@@ -13,12 +13,15 @@
 # limitations under the License.
 
 import datetime
+import sys
 from typing import Any, List, Optional
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
+from prompt_toolkit.input import DummyInput
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.lexers import PygmentsLexer
+from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.styles import Style
 from pygments.lexers.python import PythonLexer
 from rich.console import Console
@@ -35,6 +38,8 @@ class ColabREPL:
         session_name: Optional[str] = None,
         history_logger: Optional[Any] = None,
         output_image: Optional[str] = None,
+        prompt_input: Optional[Any] = None,
+        prompt_output: Optional[Any] = None,
     ):
         self.runtime = runtime
         self.session_name = session_name
@@ -53,13 +58,27 @@ class ColabREPL:
         def _(event):
             event.current_buffer.insert_text("\n")
 
-        self.session = PromptSession(
-            history=InMemoryHistory(),
-            lexer=PygmentsLexer(PythonLexer),
-            include_default_pygments_style=False,
-            key_bindings=self.kb,
-            multiline=True,
-        )
+        session_kwargs: dict[str, Any] = {
+            "history": InMemoryHistory(),
+            "lexer": PygmentsLexer(PythonLexer),
+            "include_default_pygments_style": False,
+            "key_bindings": self.kb,
+            "multiline": True,
+        }
+        if prompt_input is not None:
+            session_kwargs["input"] = prompt_input
+        if prompt_output is not None:
+            session_kwargs["output"] = prompt_output
+        elif sys.platform == "win32" and not (
+            sys.stdout is not None and sys.stdout.isatty()
+        ):
+            session_kwargs["output"] = DummyOutput()
+            if prompt_input is None and not (
+                sys.stdin is not None and sys.stdin.isatty()
+            ):
+                session_kwargs["input"] = DummyInput()
+
+        self.session = PromptSession(**session_kwargs)
         self.style = Style.from_dict(
             {
                 "prompt": "bold blue",
