@@ -29,11 +29,13 @@ def _resolve_windows_editor() -> Optional[str]:
     if sys.platform != "win32":
         return None
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
-    if not editor or "\\" not in editor:
+    if not editor:
         return None
     stripped = editor.strip()
-    if os.path.isfile(stripped):
-        return f'"{stripped.replace(os.sep, "/")}"'
+    if os.path.isfile(stripped) and ("\\" in stripped or " " in stripped):
+        return f'"{stripped.replace("\\", "/")}"'
+    if "\\" not in stripped:
+        return None
     return stripped.replace("\\", "/")
 
 

@@ -40,6 +40,8 @@ jobs:
         run: uv run --python ${{ matrix.python-version }} ruff check .
 
       - name: Run unit test suite
+        env:
+          NO_COLOR: "1"
         run: uv run --python ${{ matrix.python-version }} pytest tests/
 
       - name: Run cross-platform offline smoke test

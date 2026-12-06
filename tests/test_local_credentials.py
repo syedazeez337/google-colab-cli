@@ -329,7 +329,12 @@ def test_windows_files_have_owner_only_ntfs_dacl(home, relative):
     assert sid is not None
     sddl = _get_windows_dacl_sddl(str(path))
     assert sddl.startswith("D:P"), f"Expected protected DACL, got {sddl}"
-    assert f"(A;;FA;;;{sid})" in sddl
+    expected_principals = {sid}
+    if sid.endswith("-500"):
+        expected_principals.add("LA")
+    assert any(f"(A;;FA;;;{p})" in sddl for p in expected_principals), (
+        f"Expected owner-only ACE for {expected_principals}, got {sddl}"
+    )
     assert sddl.count("(") == 1, f"Expected owner-only ACE, got {sddl}"
 
 
