@@ -141,8 +141,12 @@ def test_settings_store_defaults(temp_config):
     assert settings.enable_update_check is True
     assert settings.last_check is None
     assert (
+        settings.update_url
+        == "https://api.github.com/repos/syedazeez337/google-colab-cli/releases/latest"
+    )
+    assert (
         settings.notices_url
-        == "https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json"
+        == "https://raw.githubusercontent.com/syedazeez337/google-colab-cli/refs/tags/notices/notices.json"
     )
     assert settings.update_notices == []
     assert settings.use_public_api is False
