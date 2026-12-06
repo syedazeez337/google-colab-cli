@@ -7,7 +7,7 @@ Designed to support seamless developer productivity, headless automation, and AI
 [Demo](https://github.com/user-attachments/assets/656226a9-af13-4fdb-8eda-d7de747336a2)
 
 > [!NOTE]
-> **Platform support:** the Colab CLI currently supports **Linux and macOS** only. Windows is not supported at this time.
+> **Platform support:** the Colab CLI supports **Linux, macOS, and Windows (x64)** natively. On Windows ARM64, use an x64 Python build until upstream `pyarrow` (`jupyter-mimetypes`) publishes `win_arm64` wheels; 32-bit x86 Windows is unsupported.
 
 > [!TIP]
 > Looking for in-notebook, interactive agent-assisted coding instead of a terminal workflow? See the [Colab MCP Server](https://github.com/googlecolab/colab-mcp).
@@ -108,8 +108,7 @@ Run `colab <command> --help` to view specific options, defaults, and detailed he
 ### Global Options
 * `--auth {oauth2,adc}` — Authentication strategy for the Colab API (default: `oauth2`). To authenticate with Application Default Credentials (`--auth adc`), run:
   ```bash
-  gcloud auth application-default login \
-      --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
+  gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
   ```
 * `-c, --client-oauth-config PATH` — Path to public OAuth client credentials configuration (default: `~/.colab-cli-oauth-config.json`).
 * `--config PATH` — Path to local session metadata storage (default: `~/.config/colab-cli/sessions.json`).
@@ -173,7 +172,7 @@ print("L4 GPU Available:", torch.cuda.is_available())
 print("Device Name:", torch.cuda.get_device_name(0))
 ```
 
-Make the script executable (`chmod +x script.py`) and run it: `./script.py`. The `--keep` option tells the CLI to preserve the session VM on completion so you can re-execute or inspect logs.
+Make the script executable (`chmod +x script.py`) and run it: `./script.py` (on Windows PowerShell/`cmd.exe`, invoke `colab run .\script.py` directly since POSIX shebangs are not executed natively by Windows shells). The `--keep` option tells the CLI to preserve the session VM on completion so you can re-execute or inspect logs.
 
 ---
 
