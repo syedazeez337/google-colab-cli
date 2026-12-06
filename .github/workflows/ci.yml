@@ -47,20 +47,26 @@ jobs:
       - name: Run cross-platform offline smoke test
         run: uv run --python ${{ matrix.python-version }} python integration/repro_cross_platform_smoke/test.py
 
-      - name: Build wheel and verify installed CLI
+      - name: Build wheel and run test suite against installed wheel
         shell: pwsh
+        env:
+          NO_COLOR: "1"
         run: |
           uv build --wheel
           $wheel = Get-ChildItem dist/*.whl | Select-Object -First 1 -ExpandProperty FullName
           $tmpVenv = Join-Path ([System.IO.Path]::GetTempPath()) ("colab-wheel-smoke-" + [System.Guid]::NewGuid().ToString("N"))
           uv venv $tmpVenv --python ${{ matrix.python-version }}
-          uv pip install --python $tmpVenv $wheel
+          uv pip install --python $tmpVenv $wheel pytest pytest-mock pytest-cov
           if ($IsWindows) {
             $colabExe = Join-Path $tmpVenv "Scripts/colab.exe"
+            $pytestExe = Join-Path $tmpVenv "Scripts/pytest.exe"
           } else {
             $colabExe = Join-Path $tmpVenv "bin/colab"
+            $pytestExe = Join-Path $tmpVenv "bin/pytest"
           }
           & $colabExe --help | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $colabExe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $pytestExe tests/ -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

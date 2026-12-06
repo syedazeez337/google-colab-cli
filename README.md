@@ -27,15 +27,22 @@ Designed to support seamless developer productivity, headless automation, and AI
 
 ## Installation
 
-Install the package using `uv` (recommended) or standard `pip`:
+Install the latest verified release from this fork (`syedazeez337/google-colab-cli`):
+
+```powershell
+# Windows (PowerShell — auto-installs uv if missing, verifies SHA-256, updates User PATH)
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/syedazeez337/google-colab-cli/main/install.ps1 | iex"
+```
 
 ```bash
-# Using uv (recommended)
-uv tool install google-colab-cli
+# Linux & macOS
+curl -LsSf https://raw.githubusercontent.com/syedazeez337/google-colab-cli/main/install.sh | sh
 
-# Using pip
-pip install google-colab-cli
+# Or directly via uv tool from GitHub:
+uv tool install git+https://github.com/syedazeez337/google-colab-cli.git
 ```
+
+Upgrade in place anytime with `colab update --install`, or uninstall with `uv tool uninstall google-colab-cli`.
 
 ---
 
