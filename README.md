@@ -29,20 +29,45 @@ Designed to support seamless developer productivity, headless automation, and AI
 
 Install the latest verified release from this fork (`syedazeez337/google-colab-cli`):
 
+### Windows (x64)
+
 ```powershell
-# Windows (PowerShell — auto-installs uv if missing, verifies SHA-256, updates User PATH)
+# 1. One-line PowerShell installer (recommended — auto-installs uv if missing, verifies SHA-256, updates User PATH)
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/syedazeez337/google-colab-cli/main/install.ps1 | iex"
+
+# 2. Directly via uv tool (from GitHub main)
+uv tool install git+https://github.com/syedazeez337/google-colab-cli.git
+
+# 3. Directly via uv tool (from a specific GitHub Release wheel)
+uv tool install --python 3.12 https://github.com/syedazeez337/google-colab-cli/releases/download/v0.9.0/google_colab_cli-0.9.0-py3-none-any.whl
+
+# 4. Via pipx
+pipx install git+https://github.com/syedazeez337/google-colab-cli.git
+
+# 5. Via pip (inside a Python 3.12+ x64 virtualenv)
+pip install git+https://github.com/syedazeez337/google-colab-cli.git
 ```
 
+### Linux & macOS
+
 ```bash
-# Linux & macOS
+# One-line installer (auto-installs uv if missing, verifies SHA-256)
 curl -LsSf https://raw.githubusercontent.com/syedazeez337/google-colab-cli/main/install.sh | sh
 
-# Or directly via uv tool from GitHub:
+# Or directly via uv tool / pipx / pip
 uv tool install git+https://github.com/syedazeez337/google-colab-cli.git
 ```
 
-Upgrade in place anytime with `colab update --install`, or uninstall with `uv tool uninstall google-colab-cli`.
+### Upgrade & Uninstall
+
+```powershell
+# Upgrade in place (Windows, Linux, macOS)
+colab update --install
+
+# Uninstall (and optionally clear credentials & local state)
+colab logout
+uv tool uninstall google-colab-cli
+```
 
 ---
 
