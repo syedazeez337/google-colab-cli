@@ -46,7 +46,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from typing import Callable, Optional
 from urllib.parse import urlparse
 import uuid
@@ -236,6 +238,147 @@ def _stop_session(name: str) -> None:
         raise
     except Exception as e:  # Cleanup must not mask the shell's own exit.
         typer.echo(f"[colab] --rm: failed to stop '{name}': {e}", err=True)
+
+
+def _stop_session_by_endpoint(name: str, endpoint: str) -> None:
+    """Idempotently unassign an immutable endpoint and prune matching local state."""
+    from colab_cli.common import state
+
+    try:
+        active = {a.endpoint for a in state.client.list_assignments()}
+        if endpoint in active:
+            state.client.unassign(endpoint)
+    except Exception:
+        pass
+    try:
+        saved = state.store.get(name)
+        if saved is not None and saved.endpoint == endpoint:
+            state.store.remove(name)
+            state.history.log_event(
+                name, "session_terminated", {"reason": "ssh_rm_watchdog"}
+            )
+    except Exception:
+        pass
+
+
+def _watch_pid_and_stop(
+    pid: int,
+    session_name: str,
+    endpoint: str,
+    ready_file: Optional[str] = None,
+) -> int:
+    """Wait for ``pid`` to exit (including TerminateProcess) then unassign ``endpoint``."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+        SYNCHRONIZE = 0x00100000
+        INFINITE = 0xFFFFFFFF
+
+        handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+        if ready_file:
+            with contextlib.suppress(OSError):
+                Path(ready_file).write_text("ready", encoding="utf-8")
+        if handle:
+            try:
+                kernel32.WaitForSingleObject(handle, INFINITE)
+            finally:
+                kernel32.CloseHandle(handle)
+    elif ready_file:
+        with contextlib.suppress(OSError):
+            Path(ready_file).write_text("ready", encoding="utf-8")
+
+    _stop_session_by_endpoint(session_name, endpoint)
+    return 0
+
+
+def _spawn_windows_rm_watchdog(session: SessionState) -> bool:
+    """Spawn a detached Windows watchdog that unassigns ``session.endpoint`` when we exit.
+
+    Microsoft OpenSSH terminates ProxyCommand children via TerminateProcess() on
+    disconnect, bypassing Python signal handlers and ``finally`` blocks. Holding
+    a kernel SYNCHRONIZE handle in a detached sibling process ensures ``--rm``
+    cleanup runs reliably even after TerminateProcess().
+    """
+    if sys.platform != "win32" or not session.endpoint:
+        return False
+    from colab_cli.common import state
+
+    ready_fd, ready_path = tempfile.mkstemp(prefix="colab-ssh-wd-", suffix=".ready")
+    os.close(ready_fd)
+    with contextlib.suppress(OSError):
+        os.unlink(ready_path)
+
+    argv = [sys.executable, "-m", "colab_cli.cli"]
+    if state.auth_provider is not AuthProvider.OAUTH2:
+        argv += ["--auth", state.auth_provider.value]
+    if state.config_path:
+        argv += ["--config", os.path.abspath(state.config_path)]
+    default_oauth = os.path.expanduser("~/.colab-cli-oauth-config.json")
+    if (
+        isinstance(state.client_oauth_config, str)
+        and state.client_oauth_config
+        and state.client_oauth_config != default_oauth
+    ):
+        argv += ["--client-oauth-config", os.path.abspath(state.client_oauth_config)]
+    if state.use_public_api is True:
+        argv += ["--public-api"]
+    elif state.use_public_api is False:
+        argv += ["--no-public-api"]
+    argv += [
+        "ssh",
+        "-s",
+        session.name,
+        "--colab-internal-watch-pid",
+        str(os.getpid()),
+        "--colab-internal-watch-endpoint",
+        session.endpoint,
+        "--colab-internal-watch-ready",
+        ready_path,
+    ]
+
+    base_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    proc = None
+    for flags in (base_flags | breakaway, base_flags):
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+            break
+        except OSError:
+            continue
+    if proc is None:
+        return False
+
+    deadline = time.monotonic() + 3.0
+    armed = False
+    while time.monotonic() < deadline:
+        if os.path.exists(ready_path):
+            armed = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.025)
+    with contextlib.suppress(OSError):
+        os.unlink(ready_path)
+    return armed
 
 
 def _build_ws_url(session: SessionState, mode: str = _DEFAULT_SSH_MODE) -> str:
@@ -795,6 +938,8 @@ def _run_proxy_bridge(
 
     if rm:
         _install_rm_signal_handlers(_do_rm)
+        if sys.platform == "win32":
+            _spawn_windows_rm_watchdog(s)
 
     try:
         pubkey = _resolve_pubkey(identity)
@@ -916,6 +1061,15 @@ def ssh(
     ssh_mode: Annotated[
         str, typer.Option("--colab-internal-mode", hidden=True)
     ] = _DEFAULT_SSH_MODE,
+    watch_pid: Annotated[
+        Optional[int], typer.Option("--colab-internal-watch-pid", hidden=True)
+    ] = None,
+    watch_endpoint: Annotated[
+        Optional[str], typer.Option("--colab-internal-watch-endpoint", hidden=True)
+    ] = None,
+    watch_ready: Annotated[
+        Optional[str], typer.Option("--colab-internal-watch-ready", hidden=True)
+    ] = None,
     cmd: Annotated[
         Optional[list[str]],
         typer.Argument(
@@ -934,6 +1088,10 @@ def ssh(
     With ``-- CMD`` it runs CMD in ``/content`` on an existing session and
     exits with its status, using a PTY only when stdin and stdout are terminals.
     """
+    if watch_pid is not None and watch_endpoint and session:
+        raise typer.Exit(
+            code=_watch_pid_and_stop(watch_pid, session, watch_endpoint, watch_ready)
+        )
     if proxy_mode and cmd:
         typer.echo("[colab] --proxy-mode takes no command.", err=True)
         raise typer.Exit(code=2)

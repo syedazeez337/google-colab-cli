@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 import keyring
@@ -109,9 +110,17 @@ def main():
             result.check_returncode()
             if "windows-ssh-ok" not in result.stdout.splitlines():
                 raise RuntimeError("Remote command marker missing")
-            # Verify --rm actually tore down the assignment before fallback cleanup.
-            active_after_rm = {a.endpoint for a in state.client.list_assignments()}
-            if endpoint in active_after_rm:
+            # Poll up to 15s for the detached --rm watchdog to release the runtime
+            # before fallback cleanup runs.
+            deadline = time.monotonic() + 15.0
+            released = False
+            while time.monotonic() < deadline:
+                active_after_rm = {a.endpoint for a in state.client.list_assignments()}
+                if endpoint not in active_after_rm:
+                    released = True
+                    break
+                time.sleep(1.0)
+            if not released:
                 raise RuntimeError(f"--rm did not release runtime: {endpoint}")
     finally:
         # The bridge's --rm path should stop the runtime; also clean up on

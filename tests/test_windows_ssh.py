@@ -318,6 +318,45 @@ def test_ssh_preflight_blocks_vm_allocation_when_ssh_missing(mocker, capsys):
     auto_create.assert_not_called()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows TerminateProcess watchdog")
+def test_windows_rm_watchdog_fires_after_terminate_process(tmp_path, mocker):
+    import threading
+    import time
+
+    victim = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    ready_file = tmp_path / "wd.ready"
+    stopped = []
+    mocker.patch.object(
+        ssh,
+        "_stop_session_by_endpoint",
+        side_effect=lambda name, ep: stopped.append((name, ep)),
+    )
+
+    t = threading.Thread(
+        target=ssh._watch_pid_and_stop,
+        args=(victim.pid, "ephemeral", "m-s-test-ep", str(ready_file)),
+        daemon=True,
+    )
+    t.start()
+    deadline = time.monotonic() + 5.0
+    while not ready_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ready_file.exists(), "Watchdog did not signal readiness"
+    assert stopped == []
+
+    # Simulate OpenSSH TerminateProcess() killing the proxy child abruptly
+    victim.kill()
+    victim.wait(timeout=5)
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert stopped == [("ephemeral", "m-s-test-ep")]
+
+
 def _load_repro_windows_ssh():
     path = (
         Path(__file__).resolve().parents[1]
