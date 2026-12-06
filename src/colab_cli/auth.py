@@ -369,7 +369,7 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
     """
     client_config = None
     if os.path.exists(config_path):
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(config_path, "r", encoding="utf-8-sig") as f:
             client_config = json.load(f)
     else:
         # Last resort: try inlined config

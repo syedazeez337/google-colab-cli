@@ -107,3 +107,34 @@ def test_exec_handles_bom_uppercase_ipynb_and_utf8_py(
     py_path.write_bytes("\ufeffprint('こんにちは 🚀')\n".encode("utf-8"))
     res_py = runner.invoke(app, ["exec", "-s", "s1", "-f", str(py_path)])
     assert res_py.exit_code == 0, res_py.output
+
+
+def test_state_and_settings_read_utf8_bom_and_preserve_malformed(tmp_path):
+    sessions_path = tmp_path / "sessions.json"
+    existing = {
+        "s1": {
+            "name": "s1",
+            "token": "t1",
+            "url": "http://u1",
+            "endpoint": "e1",
+        }
+    }
+    sessions_path.write_bytes(("\ufeff" + json.dumps(existing)).encode("utf-8"))
+
+    store = StateStore(str(sessions_path))
+    assert "s1" in store.list()
+    store.add(SessionState(name="s2", token="t2", url="http://u2", endpoint="e2"))
+    assert set(store.list().keys()) == {"s1", "s2"}
+
+    # Malformed non-empty file must NOT be silently overwritten on add/remove
+    corrupt = "{broken json"
+    sessions_path.write_text(corrupt, encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed state file"):
+        store.add(SessionState(name="s3", token="t3", url="http://u3", endpoint="e3"))
+    assert sessions_path.read_text(encoding="utf-8") == corrupt
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_bytes(
+        ("\ufeff" + json.dumps({"enable_update_check": False})).encode("utf-8")
+    )
+    assert SettingsStore(str(settings_path)).load().enable_update_check is False

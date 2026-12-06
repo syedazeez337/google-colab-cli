@@ -266,7 +266,7 @@ class _LockedFileStore:
             yield None
             return
         with self._rwlock.read_lock():
-            with open(self.path, "r", encoding="utf-8") as f:
+            with open(self.path, "r", encoding="utf-8-sig") as f:
                 yield f
 
     @contextlib.contextmanager
@@ -305,22 +305,28 @@ class StateStore(_LockedFileStore):
             path = os.path.expanduser("~/.config/colab-cli/sessions.json")
         super().__init__(path)
 
-    def _load_raw(self, f) -> Dict[str, SessionState]:
+    def _load_raw(self, f, *, strict: bool = False) -> Dict[str, SessionState]:
         try:
             f.seek(0)
             content = f.read()
             if not content or content.isspace():
                 return {}
             data = json.loads(content)
+            if not isinstance(data, dict):
+                raise ValueError(f"State file {self.path!r} must contain a JSON object")
             return {k: SessionState(**v) for k, v in data.items()}
-        except Exception:
+        except Exception as exc:
+            if strict:
+                raise ValueError(
+                    f"Refusing to overwrite malformed state file {self.path!r}: {exc}"
+                ) from exc
             return {}
 
-    def _load_from_disk(self) -> Dict[str, SessionState]:
+    def _load_from_disk(self, *, strict: bool = False) -> Dict[str, SessionState]:
         if not os.path.exists(self.path):
             return {}
-        with open(self.path, "r", encoding="utf-8") as f:
-            return self._load_raw(f)
+        with open(self.path, "r", encoding="utf-8-sig") as f:
+            return self._load_raw(f, strict=strict)
 
     def _save_to_disk(self, sessions: Dict[str, SessionState]):
         content = json.dumps(
@@ -330,7 +336,7 @@ class StateStore(_LockedFileStore):
 
     def add(self, state: SessionState):
         with self._lock_exclusive_path():
-            sessions = self._load_from_disk()
+            sessions = self._load_from_disk(strict=True)
             sessions[state.name] = state
             self._save_to_disk(sessions)
 
@@ -343,7 +349,7 @@ class StateStore(_LockedFileStore):
 
     def remove(self, name: str):
         with self._lock_exclusive_path():
-            sessions = self._load_from_disk()
+            sessions = self._load_from_disk(strict=True)
             if name in sessions:
                 del sessions[name]
                 self._save_to_disk(sessions)
