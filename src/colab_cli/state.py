@@ -47,9 +47,11 @@ class UpdateNotice(BaseModel):
 
 
 class Settings(BaseModel):
-    update_url: str = "https://pypi.org/pypi/google-colab-cli/json"
+    update_url: str = (
+        "https://api.github.com/repos/syedazeez337/google-colab-cli/releases/latest"
+    )
     notices_url: str = (
-        "https://raw.githubusercontent.com/googlecolab/google-colab-cli/"
+        "https://raw.githubusercontent.com/syedazeez337/google-colab-cli/"
         "refs/tags/notices/notices.json"
     )
     last_check: Optional[datetime] = None

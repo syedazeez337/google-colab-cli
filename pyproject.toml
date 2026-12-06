@@ -46,9 +46,9 @@ dependencies = [
 colab = "colab_cli.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/googlecolab/google-colab-cli"
-Repository = "https://github.com/googlecolab/google-colab-cli"
-Issues = "https://github.com/googlecolab/google-colab-cli/issues"
+Homepage = "https://github.com/syedazeez337/google-colab-cli"
+Repository = "https://github.com/syedazeez337/google-colab-cli"
+Issues = "https://github.com/syedazeez337/google-colab-cli/issues"
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

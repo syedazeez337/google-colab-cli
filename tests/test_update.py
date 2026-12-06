@@ -603,6 +603,96 @@ def test_install_flag_windows_restores_exe_on_failure(
     assert colab_exe.read_bytes() == b"old-launcher"
 
 
+def test_install_flag_windows_restores_exe_on_noop_and_exception(
+    mocker, tmp_path, app_version, fake_settings, mock_pypi
+):
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    py_exe = tmp_path / "python.exe"
+    py_exe.write_bytes(b"")
+    colab_exe = tmp_path / "colab.exe"
+    colab_exe.write_bytes(b"old-launcher")
+
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+    mocker.patch("sys.executable", str(py_exe))
+
+    # 1. Installer exits 0 without writing a new colab.exe
+    mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        return_value=mocker.Mock(returncode=0),
+    )
+    assert runner.invoke(app, ["update", "--install"]).exit_code == 0
+    assert colab_exe.read_bytes() == b"old-launcher"
+
+    # 2. Installer raises FileNotFoundError
+    mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        side_effect=FileNotFoundError("uv not found"),
+    )
+    res = runner.invoke(app, ["update", "--install"])
+    assert res.exit_code != 0
+    assert colab_exe.read_bytes() == b"old-launcher"
+
+
+def test_uv_tool_detection_via_uv_tool_dir_and_receipt(monkeypatch, tmp_path):
+    from colab_cli.auto_update import _is_uv_tool_install
+
+    tool_root = tmp_path / "custom-tools" / "google-colab-cli"
+    scripts = tool_root / "Scripts"
+    scripts.mkdir(parents=True)
+    py_exe = scripts / "python.exe"
+    py_exe.write_bytes(b"")
+
+    monkeypatch.setenv("UV_TOOL_DIR", str(tmp_path / "custom-tools"))
+    assert _is_uv_tool_install(str(py_exe)) is True
+
+    monkeypatch.delenv("UV_TOOL_DIR", raising=False)
+    assert _is_uv_tool_install(str(py_exe)) is False
+
+    (tool_root / "uv-receipt.toml").write_text("[tool]\n", encoding="utf-8")
+    assert _is_uv_tool_install(str(py_exe)) is True
+
+
+def test_github_releases_update_uses_wheel_url(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    app_version("0.8.1")
+    wheel_url = "https://github.com/syedazeez337/google-colab-cli/releases/download/v0.9.0/google_colab_cli-0.9.0-py3-none-any.whl"
+    mock_pypi(
+        {
+            "tag_name": "v0.9.0",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": "google_colab_cli-0.9.0-py3-none-any.whl",
+                    "browser_download_url": wheel_url,
+                }
+            ],
+        }
+    )
+    fake_settings()
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+    mocker.patch("sys.executable", r"C:\Python312\python.exe")
+    run = mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        return_value=mocker.Mock(returncode=0),
+    )
+
+    result = runner.invoke(app, ["update", "--install"])
+    assert result.exit_code == 0
+    assert wheel_url in result.output
+    assert run.call_args[0][0] == [
+        r"C:\Python312\python.exe",
+        "-m",
+        "pip",
+        "install",
+        "-U",
+        wheel_url,
+    ]
+
+
 def test_install_flag_runs_on_macos(mocker, app_version, fake_settings, mock_pypi):
     """`colab update --install` shells out to pip/uv when running on macOS."""
     app_version("1.0.0")

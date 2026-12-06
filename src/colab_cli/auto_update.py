@@ -45,6 +45,9 @@ from colab_cli.common import state
 from colab_cli.state import Settings, UpdateNotice
 
 PYPI_PACKAGE_NAME = "google-colab-cli"
+FORK_REPO = "syedazeez337/google-colab-cli"
+FORK_GIT_SPEC = f"git+https://github.com/{FORK_REPO}.git"
+_LAST_WHEEL_URL: Optional[str] = None
 MAX_NOTICES = 3
 MAX_NOTICE_LENGTH = 500
 _DISABLE_HINT = (
@@ -67,10 +70,27 @@ def is_self_install_supported() -> bool:
 def _is_uv_tool_install(executable: Optional[str] = None) -> bool:
     """Return True if the active Python executable lives inside a uv tools env."""
     exe = (executable if executable is not None else sys.executable) or ""
+    if not exe:
+        return False
     parts = [p.lower() for p in re.split(r"[\\/]+", exe) if p]
-    return any(
+    if any(
         parts[i] == "uv" and parts[i + 1] == "tools" for i in range(len(parts) - 1)
-    )
+    ):
+        return True
+    exe_path = Path(exe)
+    uv_tool_dir = os.environ.get("UV_TOOL_DIR")
+    if uv_tool_dir:
+        try:
+            exe_path.resolve().relative_to(Path(uv_tool_dir).resolve())
+            return True
+        except ValueError:
+            pass
+    # uv writes uv-receipt.toml in the tool venv root (parent of Scripts/ or bin/).
+    for ancestor in (exe_path.parent, exe_path.parent.parent):
+        with contextlib.suppress(OSError):
+            if (ancestor / "uv-receipt.toml").is_file():
+                return True
+    return False
 
 
 def get_app_version() -> str:
@@ -113,10 +133,37 @@ def _is_not_yanked(files: object) -> bool:
     return any(isinstance(f, dict) and not f.get("yanked", False) for f in files)
 
 
-def _parse_version(payload: Optional[dict]) -> Optional[str]:
-    """Return the latest stable, non-yanked PEP 440 version from a PyPI payload."""
+def _extract_wheel_url(payload: Optional[dict]) -> Optional[str]:
+    """Return the wheel download URL from a GitHub Releases API payload, if any."""
     if not isinstance(payload, dict):
         return None
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        return None
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = asset.get("name", "")
+        url = asset.get("browser_download_url", "")
+        if isinstance(name, str) and name.endswith(".whl") and isinstance(url, str) and url:
+            return url
+    return None
+
+
+def _parse_version(payload: Optional[dict]) -> Optional[str]:
+    """Return the latest stable, non-yanked PEP 440 version from a PyPI or GitHub Release payload."""
+    if not isinstance(payload, dict):
+        return None
+
+    # GitHub Releases API payload ({"tag_name": "v0.9.0", "prerelease": false, "draft": false})
+    if "tag_name" in payload:
+        if payload.get("draft", False) or payload.get("prerelease", False):
+            return None
+        tag = payload.get("tag_name")
+        if not isinstance(tag, str):
+            return None
+        parsed = _parse_stable_version(tag.lstrip("vV"))
+        return str(parsed) if parsed is not None else None
 
     if "releases" in payload and payload["releases"] is not None:
         releases = payload["releases"]
@@ -138,9 +185,12 @@ def _parse_version(payload: Optional[dict]) -> Optional[str]:
 
 
 def _fetch_pypi(url: str, quiet: bool) -> Optional[dict]:
-    """Fetches and parses the PyPI-style JSON document at ``url``."""
+    """Fetches and parses the PyPI or GitHub Releases JSON document at ``url``."""
     try:
-        with urllib.request.urlopen(url, timeout=5) as response:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "google-colab-cli", "Accept": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=5) as response:
             return json.loads(response.read().decode("utf-8"))
     except Exception as e:
         if not quiet:
@@ -283,11 +333,25 @@ def announce_notices(
     typer.echo("")
 
 
-def _get_install_command() -> str:
+def _install_target(wheel_url: Optional[str] = None) -> str:
+    """Return the package specifier to install (fork wheel URL or package name)."""
+    if wheel_url:
+        return wheel_url
+    try:
+        url = state.settings_store.load().update_url
+        if "api.github.com/repos/" in url:
+            return FORK_GIT_SPEC
+    except Exception:
+        pass
+    return PYPI_PACKAGE_NAME
+
+
+def _get_install_command(wheel_url: Optional[str] = None) -> str:
     """Return the recommended installation command based on the environment."""
+    target = _install_target(wheel_url)
     if is_self_install_supported() and _is_uv_tool_install():
-        return f"uv tool install -U {PYPI_PACKAGE_NAME}"
-    return f"pip install --upgrade {PYPI_PACKAGE_NAME}"
+        return f"uv tool install -U {target}"
+    return f"pip install --upgrade {target}"
 
 
 def check_for_updates(quiet: bool = False) -> Optional[str]:
@@ -298,11 +362,13 @@ def check_for_updates(quiet: bool = False) -> Optional[str]:
     when ``quiet`` is True (the daily background fetch); explicit ``colab update``
     invocations (``quiet=False``) omit it because the user asked for the check.
     """
+    global _LAST_WHEEL_URL
     try:
         settings = state.settings_store.load()
         current = get_app_version()
         pypi = _fetch_pypi(settings.update_url, quiet)
         pypi_v = _parse_version(pypi)
+        _LAST_WHEEL_URL = _extract_wheel_url(pypi)
         fetched_notices = _fetch_notices(settings.notices_url, quiet)
         if fetched_notices is not None:
             settings.update_notices = fetched_notices
@@ -314,7 +380,7 @@ def check_for_updates(quiet: bool = False) -> Optional[str]:
             announce_upgrade(
                 pypi_v,
                 current,
-                _get_install_command(),
+                _get_install_command(_LAST_WHEEL_URL),
                 show_disable_hint=quiet and not matched,
             )
         elif not quiet:
@@ -409,14 +475,15 @@ def _cleanup_stale_windows_launchers() -> None:
             old_exe.unlink()
 
 
-def self_install() -> None:
+def self_install(wheel_url: Optional[str] = None) -> None:
     """Upgrade the CLI in place, detecting uv vs pip."""
     _cleanup_stale_windows_launchers()
+    target = _install_target(wheel_url if wheel_url is not None else _LAST_WHEEL_URL)
 
     if _is_uv_tool_install():
-        cmd = ["uv", "tool", "install", "-U", PYPI_PACKAGE_NAME]
+        cmd = ["uv", "tool", "install", "-U", target]
     else:
-        cmd = [sys.executable, "-m", "pip", "install", "-U", PYPI_PACKAGE_NAME]
+        cmd = [sys.executable, "-m", "pip", "install", "-U", target]
 
     # On Windows, running .exe files cannot be overwritten in place, but they
     # can be renamed while running so pip/uv can write the updated colab.exe.
@@ -430,10 +497,14 @@ def self_install() -> None:
             parked.append((exe, old_exe))
 
     typer.echo(f"[colab] Running: {' '.join(cmd)}")
-    result = subprocess.run(cmd)
-    if result.returncode != 0:
+    try:
+        result = subprocess.run(cmd)
+    finally:
+        # Restore parked launcher if the installer raised, failed, or exited 0
+        # without writing a replacement colab.exe.
         for exe, old_exe in parked:
             if not exe.exists() and old_exe.exists():
                 with contextlib.suppress(OSError):
                     os.replace(old_exe, exe)
+    if result.returncode != 0:
         raise typer.Exit(code=result.returncode)
