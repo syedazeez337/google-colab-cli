@@ -1020,3 +1020,74 @@ def test_unit_tests_isolate_keyring_via_env_and_null_backend():
     """Unit tests lock PYTHON_KEYRING_BACKEND and active keyring to the null backend."""
     assert os.environ.get("PYTHON_KEYRING_BACKEND") == "keyring.backends.null.Keyring"
     assert isinstance(keyring.get_keyring(), keyring.backends.null.Keyring)
+
+
+def test_winvault_compression_and_chunking_round_trip(monkeypatch):
+    from colab_cli import auth
+
+    monkeypatch.setattr(auth.sys, "platform", "win32")
+    store: dict[tuple[str, str], str] = {}
+
+    class WinVaultKeyring:
+        def get_password(self, service, user):
+            return store.get((service, user))
+
+        def set_password(self, service, user, value):
+            assert len(value) <= auth._WINVAULT_MAX_CHARS
+            store[(service, user)] = value
+
+        def delete_password(self, service, user):
+            if (service, user) not in store:
+                raise PasswordDeleteError("not found")
+            del store[(service, user)]
+
+    backend = WinVaultKeyring()
+    monkeypatch.setattr(auth.keyring, "get_keyring", lambda: backend)
+    monkeypatch.setattr(auth.keyring, "get_password", backend.get_password)
+    monkeypatch.setattr(auth.keyring, "set_password", backend.set_password)
+
+    # 1. Compressible oversized JSON fits in a single compressed slot
+    big_compressible = json.dumps({"token": "a" * 2000, "refresh_token": "r"})
+    auth._save_token_to_keyring(big_compressible)
+    assert len(store) == 1
+    assert auth._get_token_from_keyring() == big_compressible
+
+    # 2. Incompressible oversized JSON splits across chunks and deletes cleanly
+    incompressible = json.dumps(
+        {"token": os.urandom(2400).hex(), "refresh_token": "r"}
+    )
+    auth._save_token_to_keyring(incompressible)
+    assert len(store) > 2
+    assert auth._get_token_from_keyring() == incompressible
+    assert auth._delete_token_from_keyring() is True
+    assert store == {}
+    assert auth._delete_token_from_keyring() is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Credential Manager")
+def test_real_windows_winvault_oversized_payload_round_trip(monkeypatch):
+    from keyring.backends.Windows import WinVaultKeyring
+    from colab_cli import auth
+
+    service = "google-colab-cli-pytest-winvault"
+    backend = WinVaultKeyring()
+    monkeypatch.setattr(auth, "KEYRING_SERVICE_NAME", service)
+    monkeypatch.setattr(auth.keyring, "get_keyring", lambda: backend)
+    monkeypatch.setattr(auth.keyring, "get_password", backend.get_password)
+    monkeypatch.setattr(auth.keyring, "set_password", backend.set_password)
+
+    payload = json.dumps(
+        {
+            "token": os.urandom(2000).hex(),
+            "refresh_token": "refresh-xyz",
+            "scopes": ["https://www.googleapis.com/auth/colaboratory"],
+        }
+    )
+    try:
+        auth._save_token_to_keyring(payload)
+        assert auth._get_token_from_keyring() == payload
+        assert auth._delete_token_from_keyring() is True
+        assert auth._get_token_from_keyring() is None
+        assert auth._delete_token_from_keyring() is False
+    finally:
+        auth._delete_token_from_keyring()

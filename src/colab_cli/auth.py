@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import base64
 import enum
 import json
 import logging
@@ -20,6 +21,7 @@ import os
 import sys
 import threading
 import warnings
+import zlib
 from typing import Optional
 
 import google.auth
@@ -60,6 +62,12 @@ PUBLIC_SCOPES = [
 KEYRING_SERVICE_NAME = "google-colab-cli"
 KEYRING_USERNAME = "oauth_token"
 KEYRING_TIMEOUT_SECONDS = 30.0
+# Windows Credential Manager (CredWriteW) caps generic credential blobs at
+# 2,560 bytes (1,280 UTF-16 code units). Keep each stored string safely below.
+_WINVAULT_MAX_CHARS = 1000
+_MAX_KEYRING_CHUNKS = 32
+_COMPRESSED_PREFIX = "__colab_z1__:"
+_CHUNKED_PREFIX = "__colab_chunked_v1__:"
 
 # Plaintext token location used before tokens moved to the keyring. Read once
 # to migrate existing users, then deleted after a successful keyring write.
@@ -141,6 +149,53 @@ def _check_linux_keyring_locked(
         logger.debug(f"Could not check Linux keyring lock status: {e}")
 
 
+def _chunk_username(index: int) -> str:
+    return f"{KEYRING_USERNAME}:chunk:{index}"
+
+
+def _encode_keyring_payload(token_json: str) -> list[tuple[str, str]]:
+    """Encode token_json for keyring storage, respecting Windows' 2,560-byte cap."""
+    if sys.platform != "win32" or len(token_json) <= _WINVAULT_MAX_CHARS:
+        return [(KEYRING_USERNAME, token_json)]
+
+    compressed = _COMPRESSED_PREFIX + base64.b64encode(
+        zlib.compress(token_json.encode("utf-8"), level=9)
+    ).decode("ascii")
+    if len(compressed) <= _WINVAULT_MAX_CHARS:
+        return [(KEYRING_USERNAME, compressed)]
+
+    chunks = [
+        compressed[i : i + _WINVAULT_MAX_CHARS]
+        for i in range(0, len(compressed), _WINVAULT_MAX_CHARS)
+    ]
+    entries = [(_chunk_username(i), chunk) for i, chunk in enumerate(chunks)]
+    entries.append((KEYRING_USERNAME, f"{_CHUNKED_PREFIX}{len(chunks)}"))
+    return entries
+
+
+def _decode_keyring_payload(raw: Optional[str], getter) -> Optional[str]:
+    """Decode a plain, compressed, or chunked keyring payload."""
+    if not raw:
+        return raw
+    payload = raw
+    if payload.startswith(_CHUNKED_PREFIX):
+        try:
+            count = int(payload[len(_CHUNKED_PREFIX) :])
+        except ValueError:
+            return None
+        parts: list[str] = []
+        for i in range(count):
+            part = getter(KEYRING_SERVICE_NAME, _chunk_username(i))
+            if part is None:
+                return None
+            parts.append(part)
+        payload = "".join(parts)
+    if payload.startswith(_COMPRESSED_PREFIX):
+        b64 = payload[len(_COMPRESSED_PREFIX) :]
+        return zlib.decompress(base64.b64decode(b64)).decode("utf-8")
+    return payload
+
+
 def _get_token_from_keyring() -> Optional[str]:
     cancelled = threading.Event()
 
@@ -148,7 +203,8 @@ def _get_token_from_keyring() -> Optional[str]:
         _check_linux_keyring_locked(cancelled)
         if cancelled.is_set():
             return None
-        return keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
+        raw = keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
+        return _decode_keyring_payload(raw, keyring.get_password)
 
     return _run_with_timeout(
         get_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
@@ -162,7 +218,8 @@ def _save_token_to_keyring(token_json: str) -> None:
         _check_linux_keyring_locked(cancelled)
         if cancelled.is_set():
             return
-        keyring.set_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME, token_json)
+        for username, value in _encode_keyring_payload(token_json):
+            keyring.set_password(KEYRING_SERVICE_NAME, username, value)
 
     _run_with_timeout(
         set_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
@@ -176,6 +233,8 @@ def _is_not_found_delete_error(backend, exc: PasswordDeleteError) -> bool:
             return True
         if type(cause).__module__.startswith("keyring.backends.macOS"):
             return False
+        if getattr(cause, "winerror", None) == 1168:
+            return True
     return backend.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME) is None
 
 
@@ -196,9 +255,11 @@ def _delete_token_from_keyring() -> bool:
                 return removed
             if isinstance(backend, _NullKeyring):
                 continue
+            deleted_primary = False
             try:
                 backend.delete_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
                 removed = True
+                deleted_primary = True
             except NotImplementedError:
                 continue
             except NoKeyringError:
@@ -217,6 +278,18 @@ def _delete_token_from_keyring() -> bool:
                     errors.append(check_exc)
             except Exception as exc:
                 errors.append(exc)
+            if (
+                deleted_primary
+                and sys.platform == "win32"
+                and type(backend).__name__ == "WinVaultKeyring"
+            ):
+                for idx in range(_MAX_KEYRING_CHUNKS):
+                    try:
+                        backend.delete_password(
+                            KEYRING_SERVICE_NAME, _chunk_username(idx)
+                        )
+                    except Exception:
+                        break
         if errors:
             raise errors[0]
         return removed
