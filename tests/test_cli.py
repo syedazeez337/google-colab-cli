@@ -122,10 +122,11 @@ def test_cli_new_rejects_unknown_gpu(mock_client, mock_store, gpu_flag):
     result = runner.invoke(app, ["new", "-s", "s", "--gpu", gpu_flag])
 
     assert result.exit_code != 0
-    assert f"unsupported value {gpu_flag!r}" in result.output
+    plain = click.unstyle(result.output)
+    assert f"unsupported value {gpu_flag!r}" in plain
     # The full list is asserted in tests/test_runtime_options.py; the rich
     # error panel wraps long lines, so only check that --gpu is named here.
-    assert "--gpu" in result.output
+    assert "--gpu" in plain
     mock_client.assign.assert_not_called()
     mock_store.add.assert_not_called()
 
@@ -136,8 +137,9 @@ def test_cli_new_rejects_unknown_tpu(mock_client, mock_store, tpu_flag):
     result = runner.invoke(app, ["new", "-s", "s", "--tpu", tpu_flag])
 
     assert result.exit_code != 0
-    assert f"unsupported value {tpu_flag!r}" in result.output
-    assert "--tpu" in result.output
+    plain = click.unstyle(result.output)
+    assert f"unsupported value {tpu_flag!r}" in plain
+    assert "--tpu" in plain
     mock_client.assign.assert_not_called()
     mock_store.add.assert_not_called()
 

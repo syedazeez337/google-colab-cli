@@ -586,9 +586,12 @@ def test_run_rejects_unknown_accelerator(
     """A typo must fail before allocating a VM, not become A100/v6e1."""
     result = runner.invoke(app, ["run", flag, value, str(script_path)])
 
+    import click
+
     assert result.exit_code != 0
-    assert f"unsupported value {value!r}" in result.output
-    assert flag in result.output
+    plain = click.unstyle(result.output)
+    assert f"unsupported value {value!r}" in plain
+    assert flag in plain
     mock_client.assign.assert_not_called()
 
 
