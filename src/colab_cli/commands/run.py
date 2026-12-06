@@ -63,6 +63,24 @@ from colab_cli.utils import is_terminal_error
 logger = logging.getLogger(__name__)
 
 
+def _format_script_payload(
+    basename: str,
+    body: str,
+    script_args: List[str],
+    env_vars: Optional[dict[str, str]] = None,
+) -> str:
+    argv_literal = f"[{', '.join(repr(x) for x in [basename] + script_args)}]"
+
+    return (
+        "import sys, warnings\n"
+        f"sys.argv = {argv_literal}\n"
+        "__name__ = '__main__'\n"
+        "warnings.filterwarnings('ignore', message=\"To exit: use\")\n"
+        + _build_env_prelude(env_vars or {})
+        + _strip_shebang(body)
+    )
+
+
 def _build_script_payload(
     script_path: str, script_args: List[str], env_vars: Optional[dict[str, str]] = None
 ) -> str:
@@ -83,19 +101,7 @@ def _build_script_payload(
     basename = os.path.basename(script_path)
     with tokenize.open(script_path) as f:
         body = f.read()
-
-    # `repr()` produces a safe, round-trippable Python literal for arbitrary
-    # strings (handles quotes, backslashes, non-ASCII).
-    argv_literal = f"[{', '.join(repr(x) for x in [basename] + script_args)}]"
-
-    return (
-        "import sys, warnings\n"
-        f"sys.argv = {argv_literal}\n"
-        "__name__ = '__main__'\n"
-        "warnings.filterwarnings('ignore', message=\"To exit: use\")\n"
-        + _build_env_prelude(env_vars or {})
-        + _strip_shebang(body)
-    )
+    return _format_script_payload(basename, body, script_args, env_vars)
 
 
 def _extract_env_args_from_script_args(
@@ -341,8 +347,12 @@ def run_command(
                 raise typer.Exit(1)
             raise
 
-        payload = _build_script_payload(script, script_args, env_vars)
-        s.running = f"run({os.path.basename(script)})"
+        basename = os.path.basename(script)
+        with tokenize.open(script) as f:
+            script_body = f.read()
+        payload = _format_script_payload(basename, script_body, script_args, env_vars)
+        history_payload = _format_script_payload(basename, script_body, script_args, {})
+        s.running = f"run({basename})"
         s.last_execution = (
             script,
             None,
@@ -365,7 +375,7 @@ def run_command(
             if exit_code != 0:
                 cleanup_reason = "run_failed"
             history_entry = {
-                "code": _build_script_payload(script, script_args, {}),
+                "code": history_payload,
                 "outputs": outputs,
                 "via": "run",
             }

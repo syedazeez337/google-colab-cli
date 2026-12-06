@@ -59,10 +59,23 @@ def main() -> int:
                 print(f"FAIL {subcmd}: missing {expected!r}\n{res.stdout}", file=sys.stderr)
                 return 1
 
-        # Unknown session must fail cleanly with non-zero exit
-        res = _run_colab("status", "-s", "nonexistent-session", env=env)
-        if res.returncode == 0:
-            print("FAIL status nonexistent-session unexpectedly exited 0", file=sys.stderr)
+        # Deterministic offline diagnostics (must NOT trigger OAuth prompts)
+        res = _run_colab("help", "nonexistent-cmd", env=env)
+        if res.returncode != 2 or "No such command" not in res.stderr:
+            print(
+                f"FAIL help nonexistent-cmd: exit={res.returncode} stderr={res.stderr!r}",
+                file=sys.stderr,
+            )
+            return 1
+
+        res = _run_colab("exec", env=env)
+        if res.returncode == 0 or "No active sessions found" not in (
+            res.stdout + res.stderr
+        ):
+            print(
+                f"FAIL exec empty-store: exit={res.returncode} out={res.stdout!r} err={res.stderr!r}",
+                file=sys.stderr,
+            )
             return 1
 
     print("PASS: cross-platform offline CLI smoke checks.")

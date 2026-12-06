@@ -301,6 +301,23 @@ def test_missing_ssh_binary_returns_exit_2(mocker, capsys):
     assert "not found on PATH" in capsys.readouterr().err
 
 
+def test_ssh_base_args_escapes_percent_tokens():
+    args = ssh._ssh_base_args("python -m colab_cli.cli ssh -s 100%job", None)
+    assert "ProxyCommand=python -m colab_cli.cli ssh -s 100%%job" in args
+
+
+def test_ssh_preflight_blocks_vm_allocation_when_ssh_missing(mocker, capsys):
+    from typer.testing import CliRunner
+    from colab_cli.cli import app
+
+    mocker.patch.object(ssh, "_has_local_sessions", return_value=False)
+    mocker.patch.object(ssh.shutil, "which", return_value=None)
+    auto_create = mocker.patch.object(ssh, "_auto_create_session")
+    res = CliRunner().invoke(app, ["ssh"])
+    assert res.exit_code == 2
+    auto_create.assert_not_called()
+
+
 def _load_repro_windows_ssh():
     path = (
         Path(__file__).resolve().parents[1]

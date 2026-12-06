@@ -562,10 +562,13 @@ def _ssh_null_device() -> str:
 
 def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
     """Builds the shared ``ssh`` invocation (ProxyCommand + hardening)."""
+    # OpenSSH expands % tokens (%h, %p, %r, etc.) inside ProxyCommand values
+    # before invoking the shell/CreateProcess; double literal '%' to preserve it.
+    escaped_proxy = proxy_command.replace("%", "%%")
     args = [
         "ssh",
         "-o",
-        f"ProxyCommand={proxy_command}",
+        f"ProxyCommand={escaped_proxy}",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
@@ -581,6 +584,19 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
                 ssh_identity = priv_path
         args.extend(["-i", ssh_identity])
     return args
+
+
+def _ensure_ssh_client() -> None:
+    """Fail fast before allocating a VM when no local ``ssh`` binary is on PATH."""
+    if shutil.which("ssh") is None:
+        hint = (
+            "Install the Windows OpenSSH Client optional feature "
+            "(Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0)."
+            if sys.platform == "win32"
+            else "Install an OpenSSH client (`ssh`) and ensure it is on PATH."
+        )
+        typer.echo(f"[colab] `ssh` client not found on PATH. {hint}", err=True)
+        raise typer.Exit(code=2)
 
 
 def _call_ssh(ssh_args: list[str]) -> int:
@@ -703,6 +719,7 @@ def _select_interactive_session(
       A ``(session_state, created)`` pair.
     """
     if not session and not _has_local_sessions():
+        _ensure_ssh_client()
         return _auto_create_session(gpu, tpu, high_mem=high_mem), True
     return _resolve_session(session), False
 
