@@ -71,6 +71,20 @@ def test_history_windows_safe_and_case_distinct_names(tmp_path):
         assert len(events) == 1
         assert events[0]["code"] == f"print({name!r})"
 
+    # Legacy pre-upgrade mixed-case/dotted history file remains readable
+    legacy_file = tmp_path / "Work.V1.jsonl"
+    legacy_file.write_text(
+        json.dumps({"event_type": "execution", "code": "print('legacy')"}) + "\n",
+        encoding="utf-8",
+    )
+    assert "Work.V1" in logger.list_sessions()
+    assert logger.get_history("Work.V1")[0]["code"] == "print('legacy')"
+
+    # 260-char lowercase alias does not exceed Windows MAX_PATH
+    long_name = "a" * 260
+    logger.log_event(long_name, "execution", {"code": "print('long')"})
+    assert logger.get_history(long_name)[0]["code"] == "print('long')"
+
 
 def test_run_build_script_payload_strips_utf8_bom(tmp_path):
     script = tmp_path / "bom_script.py"

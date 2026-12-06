@@ -20,6 +20,7 @@ from importlib import resources
 import os
 import sys
 import threading
+import uuid
 import warnings
 import zlib
 from typing import Optional
@@ -68,6 +69,7 @@ _WINVAULT_MAX_CHARS = 1000
 _MAX_KEYRING_CHUNKS = 32
 _COMPRESSED_PREFIX = "__colab_z1__:"
 _CHUNKED_PREFIX = "__colab_chunked_v1__:"
+_CHUNKED_V2_PREFIX = "__colab_chunked_v2__:"
 
 # Plaintext token location used before tokens moved to the keyring. Read once
 # to migrate existing users, then deleted after a successful keyring write.
@@ -149,8 +151,33 @@ def _check_linux_keyring_locked(
         logger.debug(f"Could not check Linux keyring lock status: {e}")
 
 
-def _chunk_username(index: int) -> str:
+def _chunk_username(index: int, gen: Optional[str] = None) -> str:
+    if gen is not None:
+        return f"{KEYRING_USERNAME}:chunk:{gen}:{index}"
     return f"{KEYRING_USERNAME}:chunk:{index}"
+
+
+def _parse_chunk_manifest(raw: Optional[str]) -> Optional[tuple[Optional[str], int]]:
+    """Parse a v1 or v2 chunked manifest into (gen_or_none, count)."""
+    if not isinstance(raw, str):
+        return None
+    if raw.startswith(_CHUNKED_V2_PREFIX):
+        rest = raw[len(_CHUNKED_V2_PREFIX) :]
+        parts = rest.split(":", 1)
+        if len(parts) != 2 or not parts[0]:
+            return None
+        try:
+            count = int(parts[1])
+        except ValueError:
+            return None
+        return (parts[0], count) if count > 0 else None
+    if raw.startswith(_CHUNKED_PREFIX):
+        try:
+            count = int(raw[len(_CHUNKED_PREFIX) :])
+        except ValueError:
+            return None
+        return (None, count) if count > 0 else None
+    return None
 
 
 def _encode_keyring_payload(token_json: str) -> list[tuple[str, str]]:
@@ -168,24 +195,27 @@ def _encode_keyring_payload(token_json: str) -> list[tuple[str, str]]:
         compressed[i : i + _WINVAULT_MAX_CHARS]
         for i in range(0, len(compressed), _WINVAULT_MAX_CHARS)
     ]
-    entries = [(_chunk_username(i), chunk) for i, chunk in enumerate(chunks)]
-    entries.append((KEYRING_USERNAME, f"{_CHUNKED_PREFIX}{len(chunks)}"))
+    if len(chunks) > _MAX_KEYRING_CHUNKS:
+        raise ValueError(
+            f"OAuth credential payload exceeds maximum {_MAX_KEYRING_CHUNKS} keyring chunks."
+        )
+    gen = uuid.uuid4().hex[:8]
+    entries = [(_chunk_username(i, gen), chunk) for i, chunk in enumerate(chunks)]
+    entries.append((KEYRING_USERNAME, f"{_CHUNKED_V2_PREFIX}{gen}:{len(chunks)}"))
     return entries
 
 
 def _decode_keyring_payload(raw: Optional[str], getter) -> Optional[str]:
-    """Decode a plain, compressed, or chunked keyring payload."""
+    """Decode a plain, compressed, or chunked (v1/v2) keyring payload."""
     if not raw:
         return raw
     payload = raw
-    if payload.startswith(_CHUNKED_PREFIX):
-        try:
-            count = int(payload[len(_CHUNKED_PREFIX) :])
-        except ValueError:
-            return None
+    manifest = _parse_chunk_manifest(payload)
+    if manifest is not None:
+        gen, count = manifest
         parts: list[str] = []
         for i in range(count):
-            part = getter(KEYRING_SERVICE_NAME, _chunk_username(i))
+            part = getter(KEYRING_SERVICE_NAME, _chunk_username(i, gen))
             if part is None:
                 return None
             parts.append(part)
@@ -218,8 +248,26 @@ def _save_token_to_keyring(token_json: str) -> None:
         _check_linux_keyring_locked(cancelled)
         if cancelled.is_set():
             return
-        for username, value in _encode_keyring_payload(token_json):
+        entries = _encode_keyring_payload(token_json)
+        old_manifest = None
+        if sys.platform == "win32" and len(entries) > 1:
+            try:
+                old_manifest = _parse_chunk_manifest(
+                    keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
+                )
+            except Exception:
+                old_manifest = None
+        for username, value in entries:
             keyring.set_password(KEYRING_SERVICE_NAME, username, value)
+        if old_manifest is not None:
+            old_gen, old_count = old_manifest
+            for idx in range(old_count):
+                try:
+                    keyring.delete_password(
+                        KEYRING_SERVICE_NAME, _chunk_username(idx, old_gen)
+                    )
+                except Exception:
+                    pass
 
     _run_with_timeout(
         set_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
@@ -255,6 +303,17 @@ def _delete_token_from_keyring() -> bool:
                 return removed
             if isinstance(backend, _NullKeyring):
                 continue
+            is_winvault = (
+                sys.platform == "win32" and type(backend).__name__ == "WinVaultKeyring"
+            )
+            manifest = None
+            if is_winvault:
+                try:
+                    manifest = _parse_chunk_manifest(
+                        backend.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
+                    )
+                except Exception:
+                    manifest = None
             deleted_primary = False
             try:
                 backend.delete_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
@@ -278,11 +337,17 @@ def _delete_token_from_keyring() -> bool:
                     errors.append(check_exc)
             except Exception as exc:
                 errors.append(exc)
-            if (
-                deleted_primary
-                and sys.platform == "win32"
-                and type(backend).__name__ == "WinVaultKeyring"
-            ):
+            if is_winvault and manifest is not None:
+                gen, count = manifest
+                for idx in range(count):
+                    try:
+                        backend.delete_password(
+                            KEYRING_SERVICE_NAME, _chunk_username(idx, gen)
+                        )
+                        removed = True
+                    except Exception:
+                        continue
+            elif deleted_primary and is_winvault:
                 for idx in range(_MAX_KEYRING_CHUNKS):
                     try:
                         backend.delete_password(

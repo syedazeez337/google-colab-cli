@@ -35,10 +35,14 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 _ENCODED_PREFIX = "_s_"
 
 
+_MAX_PLAIN_NAME_LEN = 80
+
+
 def _is_plain_safe_name(session_name: str) -> bool:
     """True when session_name is safe as a literal filename on all filesystems."""
     return bool(
-        _SAFE_PLAIN_NAME_RE.fullmatch(session_name)
+        len(session_name) <= _MAX_PLAIN_NAME_LEN
+        and _SAFE_PLAIN_NAME_RE.fullmatch(session_name)
         and session_name not in _WINDOWS_RESERVED_NAMES
         and not session_name.startswith(_ENCODED_PREFIX)
     )
@@ -112,10 +116,26 @@ class HistoryLogger:
     def list_sessions(self) -> List[str]:
         return [self._session_name_for_file(f) for f in self._iter_log_files()]
 
+    def _legacy_log_path(self, session_name: str) -> str | None:
+        if (
+            not session_name
+            or len(session_name) > _MAX_PLAIN_NAME_LEN
+            or any(ch in session_name for ch in ("/", "\\", ":", "\x00"))
+            or session_name in (".", "..")
+        ):
+            return None
+        candidate = os.path.join(self.log_dir, f"{session_name}.jsonl")
+        if os.path.dirname(os.path.abspath(candidate)) != os.path.abspath(self.log_dir):
+            return None
+        return candidate
+
     def get_history(self, session_name: str) -> List[Dict[str, Any]]:
         log_path = self._get_log_path(session_name)
         if not os.path.exists(log_path):
-            return []
+            legacy = self._legacy_log_path(session_name)
+            if not legacy or not os.path.exists(legacy):
+                return []
+            log_path = legacy
 
         history = []
         with open(log_path, "r", encoding="utf-8") as f:

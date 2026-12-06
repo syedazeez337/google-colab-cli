@@ -1063,6 +1063,26 @@ def test_winvault_compression_and_chunking_round_trip(monkeypatch):
     assert store == {}
     assert auth._delete_token_from_keyring() is False
 
+    # 3. Interrupted replacement preserves the previously committed token
+    first = json.dumps({"token": os.urandom(2400).hex(), "v": 1})
+    auth._save_token_to_keyring(first)
+    monkeypatch.setattr(auth.keyring, "delete_password", backend.delete_password)
+
+    writes = {"n": 0}
+    orig_set = backend.set_password
+
+    def flaky_set(service, user, value):
+        writes["n"] += 1
+        if writes["n"] == 2:
+            raise RuntimeError("simulated crash mid-write")
+        orig_set(service, user, value)
+
+    monkeypatch.setattr(auth.keyring, "set_password", flaky_set)
+    second = json.dumps({"token": os.urandom(2400).hex(), "v": 2})
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        auth._save_token_to_keyring(second)
+    assert auth._get_token_from_keyring() == first
+
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Credential Manager")
 def test_real_windows_winvault_oversized_payload_round_trip(monkeypatch):
