@@ -30,7 +30,7 @@ import keyring
 from keyring.errors import KeyringError
 
 from colab_cli.auth import KEYRING_SERVICE_NAME, KEYRING_USERNAME
-from colab_cli.commands.ssh import _proxy_command, _ssh_base_args
+from colab_cli.commands.ssh import _proxy_command, _ssh_base_args, _ssh_null_device
 from colab_cli.common import State
 
 
@@ -88,7 +88,7 @@ def main():
             args.extend(
                 [
                     "-F",
-                    "NUL",
+                    _ssh_null_device(),
                     "-o",
                     "BatchMode=yes",
                     "-o",
@@ -109,6 +109,10 @@ def main():
             result.check_returncode()
             if "windows-ssh-ok" not in result.stdout.splitlines():
                 raise RuntimeError("Remote command marker missing")
+            # Verify --rm actually tore down the assignment before fallback cleanup.
+            active_after_rm = {a.endpoint for a in state.client.list_assignments()}
+            if endpoint in active_after_rm:
+                raise RuntimeError(f"--rm did not release runtime: {endpoint}")
     finally:
         # The bridge's --rm path should stop the runtime; also clean up on
         # connection failure or timeout, using the recorded endpoint if needed.

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: ${{ matrix.os }} (Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --locked --python ${{ matrix.python-version }}
+
+      - name: Check dependency consistency
+        run: uv pip check
+
+      - name: Lint with ruff
+        run: uv run --python ${{ matrix.python-version }} ruff check .
+
+      - name: Run unit test suite
+        run: uv run --python ${{ matrix.python-version }} pytest tests/
+
+      - name: Run cross-platform offline smoke test
+        run: uv run --python ${{ matrix.python-version }} python integration/repro_cross_platform_smoke/test.py
+
+      - name: Build wheel and verify installed CLI
+        shell: pwsh
+        run: |
+          uv build --wheel
+          $wheel = Get-ChildItem dist/*.whl | Select-Object -First 1 -ExpandProperty FullName
+          $tmpVenv = Join-Path ([System.IO.Path]::GetTempPath()) ("colab-wheel-smoke-" + [System.Guid]::NewGuid().ToString("N"))
+          uv venv $tmpVenv --python ${{ matrix.python-version }}
+          uv pip install --python $tmpVenv $wheel
+          if ($IsWindows) {
+            $colabExe = Join-Path $tmpVenv "Scripts/colab.exe"
+          } else {
+            $colabExe = Join-Path $tmpVenv "bin/colab"
+          }
+          & $colabExe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $colabExe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
