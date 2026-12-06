@@ -36,6 +36,13 @@ jobs:
       - name: Check dependency consistency
         run: uv pip check
 
+      - name: Verify Windows ARM64 binary-only wheel resolution
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          uv pip compile pyproject.toml --python-platform aarch64-pc-windows-msvc --python-version ${{ matrix.python-version }} --only-binary :all: | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Lint with ruff
         run: uv run --python ${{ matrix.python-version }} ruff check .
 

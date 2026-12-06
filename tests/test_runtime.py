@@ -14,7 +14,6 @@
 
 from unittest.mock import MagicMock, patch
 
-import jupyter_kernel_client
 import pytest
 from mock_kernel import (
     MockKernelClient,
@@ -24,21 +23,11 @@ from mock_kernel import (
     stdout_message,
 )
 
-from colab_cli.runtime import ColabRuntime
+from colab_cli.runtime import ColabRuntime, DirectKernelClient, deserialize_ws_message
 
 
 def test_colab_runtime_kernel_client():
-    if hasattr(jupyter_kernel_client, "ColabKernelClient"):
-        target_attr = "ColabKernelClient"
-        token_param_name = "proxy_token"
-    elif hasattr(jupyter_kernel_client, "KernelClient"):
-        target_attr = "KernelClient"
-        token_param_name = "token"
-    else:
-        target_attr = "JupyterKernelClient"
-        token_param_name = "token"
-
-    with patch.object(jupyter_kernel_client, target_attr) as mock_kc_cls:
+    with patch("colab_cli.runtime.DirectKernelClient") as mock_kc_cls:
         mock_kc = mock_kc_cls.return_value
         runtime = ColabRuntime("http://url", "token123")
 
@@ -46,67 +35,36 @@ def test_colab_runtime_kernel_client():
 
         kc = runtime.kernel_client
 
-        expected_kwargs = {
-            "server_url": "http://url",
-            token_param_name: "token123",
-            "kernel_id": None,
-            "client_kwargs": {
-                "subprotocol": jupyter_kernel_client.JupyterSubprotocol.DEFAULT,
-                "extra_params": {"colab-runtime-proxy-token": "token123"},
-            },
-            "headers": {
+        mock_kc_cls.assert_called_once_with(
+            server_url="http://url",
+            token="token123",
+            kernel_id=None,
+            session_id=None,
+            headers={
                 "X-Colab-Client-Agent": "colab-cli",
                 "X-Colab-Runtime-Proxy-Token": "token123",
             },
-        }
-        mock_kc_cls.assert_called_once_with(**expected_kwargs)
+        )
         mock_kc.start.assert_called_once()
         assert kc == mock_kc
 
 
-def test_colab_runtime_kernel_client_jupyterclient_fallback():
-    """PyPI jupyter-kernel-client>=1.0 renamed KernelClient to
-    JupyterKernelClient. Runtime must fall back to it instead of raising
-    AttributeError (breaks `colab exec` on `uv tool install google-colab-cli`)."""
-    import colab_cli.runtime as runtime_mod
+def test_deserialize_ws_message_text_and_binary():
+    text_msg = deserialize_ws_message('{"channel": "iopub", "content": {"text": "hi"}}')
+    assert text_msg == {"channel": "iopub", "content": {"text": "hi"}}
 
-    real_colab = getattr(jupyter_kernel_client, "ColabKernelClient", None)
-    real_legacy = getattr(jupyter_kernel_client, "KernelClient", None)
-    had_colab = hasattr(jupyter_kernel_client, "ColabKernelClient")
-    had_legacy = hasattr(jupyter_kernel_client, "KernelClient")
-
-    if had_colab:
-        delattr(jupyter_kernel_client, "ColabKernelClient")
-    if had_legacy:
-        delattr(jupyter_kernel_client, "KernelClient")
-    try:
-        with patch.object(
-            jupyter_kernel_client, "JupyterKernelClient", create=True
-        ) as mock_kc_cls:
-            mock_kc = mock_kc_cls.return_value
-            runtime = ColabRuntime("http://url", "token123")
-            kc = runtime.kernel_client
-            mock_kc_cls.assert_called_once_with(
-                server_url="http://url",
-                token="token123",
-                kernel_id=None,
-                client_kwargs={
-                    "subprotocol": jupyter_kernel_client.JupyterSubprotocol.DEFAULT,
-                    "extra_params": {"colab-runtime-proxy-token": "token123"},
-                },
-                headers={
-                    "X-Colab-Client-Agent": "colab-cli",
-                    "X-Colab-Runtime-Proxy-Token": "token123",
-                },
-            )
-            mock_kc.start.assert_called_once()
-            assert kc == mock_kc
-    finally:
-        if had_colab:
-            jupyter_kernel_client.ColabKernelClient = real_colab
-        if had_legacy:
-            jupyter_kernel_client.KernelClient = real_legacy
-        assert runtime_mod  # keep import used for clarity
+    payload = b'{"channel":"iopub","header":{"msg_type":"stream"}}'
+    buf = b"\x01\x02\x03"
+    # 2 offsets: header is 4 + 4*2 = 12 bytes
+    header = (
+        (2).to_bytes(4, "big")
+        + (12).to_bytes(4, "big")
+        + (12 + len(payload)).to_bytes(4, "big")
+    )
+    bin_msg = deserialize_ws_message(header + payload + buf)
+    assert bin_msg["channel"] == "iopub"
+    assert bin_msg["buffers"] == [buf]
+    assert DirectKernelClient is not None
 
 
 def test_colab_runtime_execute_code(monkeypatch):
@@ -268,7 +226,9 @@ def test_colab_runtime_stdin_jupyter_msg_sends_reply():
         runtime.execute_code("code", allow_stdin=True)
 
     gp.assert_called_once_with("Enter code: ")
-    mock_kc._manager.client.input.assert_called_once_with("secret-code")
+    mock_kc._manager.client.input.assert_called_once_with(
+        "secret-code", parent_header={"msg_type": "input_request"}
+    )
     mock_history.log_event.assert_any_call(
         "test-s", "stdin_request", {"prompt": "Enter code: "}
     )
