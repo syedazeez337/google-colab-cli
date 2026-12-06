@@ -134,7 +134,7 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
             priv_path = expanded.with_suffix("")
         else:
             priv_path = expanded
-            pub_path = expanded.with_suffix(".pub")
+            pub_path = Path(f"{expanded}.pub")
         if pub_path.exists():
             if pubkey := pub_path.read_text(encoding="utf-8").strip():
                 return pubkey
@@ -441,6 +441,13 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
       0 when either side closes.
     """
     stdin_fd = sys.stdin.buffer.fileno()
+    if sys.platform == "win32":
+        import msvcrt
+
+        with contextlib.suppress(OSError, AttributeError):
+            msvcrt.setmode(stdin_fd, os.O_BINARY)
+        with contextlib.suppress(OSError, AttributeError):
+            msvcrt.setmode(sys.stdout.buffer.fileno(), os.O_BINARY)
 
     def stdin_to_ws():
         try:
@@ -474,13 +481,32 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     return 0
 
 
-def _proxy_command(session: SessionState, identity: Optional[str], mode: str) -> str:
+def _is_msys_ssh(ssh_path: Optional[str] = None) -> bool:
+    """Return True if the resolved Windows ``ssh`` binary is an MSYS/Cygwin build."""
+    if sys.platform != "win32":
+        return False
+    resolved = ssh_path if ssh_path is not None else shutil.which("ssh")
+    if not resolved:
+        return False
+    bin_dir = os.path.dirname(resolved)
+    return any(
+        os.path.exists(os.path.join(bin_dir, dll))
+        for dll in ("msys-2.0.dll", "cygwin1.dll")
+    )
+
+
+def _proxy_command(
+    session: SessionState,
+    identity: Optional[str],
+    mode: str,
+    *,
+    msys: Optional[bool] = None,
+) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
     Re-invoked by the interactive shell in ``--proxy-mode``. The session
     already exists by then, so it passes ``-s NAME`` and the identity, and
-    keeps a non-default global ``--auth`` or ``--config`` because the child is
-    a fresh CLI.
+    keeps non-default global options because the child is a fresh CLI.
     """
     from colab_cli.common import state
 
@@ -497,12 +523,27 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
         argv += ["--auth", state.auth_provider.value]
     if state.config_path:
         argv += ["--config", path_arg(os.path.abspath(state.config_path))]
+    default_oauth = os.path.expanduser("~/.colab-cli-oauth-config.json")
+    if (
+        isinstance(state.client_oauth_config, str)
+        and state.client_oauth_config
+        and state.client_oauth_config != default_oauth
+    ):
+        argv += [
+            "--client-oauth-config",
+            path_arg(os.path.abspath(state.client_oauth_config)),
+        ]
+    if state.use_public_api is True:
+        argv += ["--public-api"]
+    elif state.use_public_api is False:
+        argv += ["--no-public-api"]
     argv += ["ssh", "--proxy-mode", "-s", session.name]
     if identity:
         argv += ["--identity", path_arg(identity)]
     argv += ["--colab-internal-mode", mode]
     if win:
-        return subprocess.list2cmdline(argv)
+        use_msys = _is_msys_ssh() if msys is None else msys
+        return shlex.join(argv) if use_msys else subprocess.list2cmdline(argv)
     return shlex.join(argv)
 
 
@@ -514,16 +555,8 @@ def _ssh_null_device() -> str:
     host key into ``./nul``. Those builds ship ``msys-2.0.dll`` or
     ``cygwin1.dll`` next to ``ssh.exe`` and understand ``/dev/null``.
     """
-    if sys.platform != "win32":
-        return os.devnull
-    ssh_path = shutil.which("ssh")
-    if ssh_path:
-        bin_dir = os.path.dirname(ssh_path)
-        if any(
-            os.path.exists(os.path.join(bin_dir, dll))
-            for dll in ("msys-2.0.dll", "cygwin1.dll")
-        ):
-            return "/dev/null"
+    if _is_msys_ssh():
+        return "/dev/null"
     return os.devnull
 
 
@@ -548,6 +581,21 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
                 ssh_identity = priv_path
         args.extend(["-i", ssh_identity])
     return args
+
+
+def _call_ssh(ssh_args: list[str]) -> int:
+    """Invoke ``ssh`` and surface a clear message when the client is missing."""
+    try:
+        return subprocess.call(ssh_args)
+    except FileNotFoundError:
+        hint = (
+            "Install the Windows OpenSSH Client optional feature "
+            "(Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0)."
+            if sys.platform == "win32"
+            else "Install an OpenSSH client (`ssh`) and ensure it is on PATH."
+        )
+        typer.echo(f"[colab] `ssh` client not found on PATH. {hint}", err=True)
+        return 2
 
 
 def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
@@ -577,7 +625,7 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
     ssh_args.append(
         f"cd {_DEFAULT_REMOTE_DIR} 2>/dev/null; exec ${{SHELL:-/bin/bash}} -l"
     )
-    return subprocess.call(ssh_args)
+    return _call_ssh(ssh_args)
 
 
 def _run_remote_command(
@@ -603,7 +651,7 @@ def _run_remote_command(
     ssh_args.append(_SSH_HOST)
     line = cmd[0] if len(cmd) == 1 else shlex.join(cmd)
     ssh_args.append(f"cd {_DEFAULT_REMOTE_DIR} 2>/dev/null; {line}")
-    return subprocess.call(ssh_args)
+    return _call_ssh(ssh_args)
 
 
 def _select_proxy_session(
@@ -692,7 +740,7 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
         do_rm()
         os._exit(0)
 
-    for name in ("SIGHUP", "SIGTERM", "SIGINT"):
+    for name in ("SIGHUP", "SIGTERM", "SIGINT", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue
@@ -731,9 +779,9 @@ def _run_proxy_bridge(
     if rm:
         _install_rm_signal_handlers(_do_rm)
 
-    pubkey = _resolve_pubkey(identity)
-    ws = _connect_websocket(_build_ws_url(s, mode), pubkey)
     try:
+        pubkey = _resolve_pubkey(identity)
+        ws = _connect_websocket(_build_ws_url(s, mode), pubkey)
         return _bridge_proxy_mode(ws)
     finally:
         _do_rm()

@@ -240,10 +240,65 @@ def test_rm_handlers_register_available_signals(mocker):
     ssh._install_rm_signal_handlers(mocker.Mock())
     expected = {
         getattr(signal, name)
-        for name in ("SIGHUP", "SIGTERM", "SIGINT")
+        for name in ("SIGHUP", "SIGTERM", "SIGINT", "SIGBREAK")
         if hasattr(signal, name)
     }
     assert {call.args[0] for call in register.call_args_list} == expected
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or not _git_bash(), reason="requires Git for Windows"
+)
+def test_msys_proxy_command_handles_apostrophe_paths(
+    tmp_path, windows_python, monkeypatch
+):
+    package = tmp_path / "colab_cli"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "cli.py").write_text(
+        "import json, sys; print(json.dumps(sys.argv[1:]))", encoding="utf-8"
+    )
+    monkeypatch.setattr(ssh.sys, "executable", windows_python)
+    command = ssh._proxy_command(
+        SimpleNamespace(name="O'Brien's session"),
+        "C:\\Users\\O'Brien\\.ssh\\id_ed25519",
+        "cmd",
+        msys=True,
+    )
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    result = subprocess.run(
+        [_git_bash(), "-c", f"exec {command}"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        "ssh",
+        "--proxy-mode",
+        "-s",
+        "O'Brien's session",
+        "--identity",
+        "C:/Users/O'Brien/.ssh/id_ed25519",
+        "--colab-internal-mode",
+        "cmd",
+    ]
+
+
+def test_resolve_pubkey_supports_dotted_private_key_name(tmp_path):
+    priv = tmp_path / "my.custom.key"
+    pub = tmp_path / "my.custom.key.pub"
+    priv.write_text("PRIVATE", encoding="utf-8")
+    pub.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest user@host\n", encoding="utf-8")
+    assert ssh._resolve_pubkey(str(priv)) == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest user@host"
+
+
+def test_missing_ssh_binary_returns_exit_2(mocker, capsys):
+    mocker.patch.object(ssh.subprocess, "call", side_effect=FileNotFoundError("ssh"))
+    assert ssh._call_ssh(["ssh", "host"]) == 2
+    assert "not found on PATH" in capsys.readouterr().err
 
 
 def _load_repro_windows_ssh():
