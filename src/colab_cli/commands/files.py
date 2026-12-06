@@ -15,6 +15,8 @@
 import click
 import hashlib
 import os
+import shlex
+import shutil
 import sys
 import tempfile
 import typer
@@ -24,19 +26,107 @@ from typing_extensions import Annotated
 from colab_cli.contents import ContentsClient
 
 
+def _split_windows_args(tail: str) -> list[str]:
+    """Parse Windows command-line arguments preserving backslashes and quotes."""
+    tail = tail.strip()
+    if not tail:
+        return []
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        shell32.CommandLineToArgvW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.POINTER(ctypes.c_int),
+        ]
+        shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
+        kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+
+        argc = ctypes.c_int(0)
+        argv_ptr = shell32.CommandLineToArgvW(f"dummy {tail}", ctypes.byref(argc))
+        if argv_ptr:
+            try:
+                return [argv_ptr[i] for i in range(1, argc.value)]
+            finally:
+                kernel32.LocalFree(argv_ptr)
+    tokens = shlex.split(tail, posix=False)
+    cleaned: list[str] = []
+    for tok in tokens:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+            cleaned.append(tok[1:-1])
+        else:
+            cleaned.append(tok)
+    return cleaned
+
+
+def _parse_windows_editor(editor: str) -> list[str]:
+    """Resolve VISUAL/EDITOR into an exact argv list on Windows.
+
+    Supports:
+    - Quoted executables + flags: `"C:\\Program Files\\My Editor\\ed.exe" --wait`
+    - Unquoted executable paths with spaces + flags: `C:\\Program Files\\My Editor\\ed.exe --wait`
+    - Bare paths with spaces: `C:\\Program Files\\My Editor\\ed.exe`
+    - Bare commands / .cmd shims on PATH: `code --wait`, `notepad`
+    """
+    stripped = editor.strip()
+    if not stripped:
+        return []
+
+    if stripped[0] in ('"', "'"):
+        quote = stripped[0]
+        end = stripped.find(quote, 1)
+        if end != -1:
+            exe = stripped[1:end]
+            tail = stripped[end + 1 :].strip()
+            resolved = shutil.which(exe) or exe
+            return [resolved, *_split_windows_args(tail)]
+
+    if os.path.isfile(stripped):
+        return [stripped]
+
+    if " " in stripped and any(ch in stripped for ch in ("\\", "/", ":")):
+        matches: list[tuple[int, str]] = []
+        for idx, ch in enumerate(stripped):
+            if ch in (" ", "\t"):
+                prefix = stripped[:idx].rstrip()
+                if not prefix:
+                    continue
+                if os.path.isfile(prefix):
+                    matches.append((idx, prefix))
+                else:
+                    found = shutil.which(prefix)
+                    if found:
+                        matches.append((idx, found))
+        unique = list(dict.fromkeys(m[1] for m in matches))
+        if len(unique) == 1:
+            split_idx, resolved = matches[0]
+            return [resolved, *_split_windows_args(stripped[split_idx:].strip())]
+        if len(unique) > 1:
+            raise ValueError(
+                f"Ambiguous unquoted editor path {editor!r}; "
+                "quote the executable path in VISUAL/EDITOR."
+            )
+
+    parts = stripped.split(None, 1)
+    cmd = parts[0]
+    tail = parts[1] if len(parts) > 1 else ""
+    resolved = shutil.which(cmd) or cmd
+    return [resolved, *_split_windows_args(tail)]
+
+
 def _resolve_windows_editor() -> Optional[str]:
-    """Normalize VISUAL/EDITOR for click.edit's POSIX shlex.split on Windows."""
+    """Normalize VISUAL/EDITOR into a shlex-safe command string for click.edit on Windows."""
     if sys.platform != "win32":
         return None
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
-    if not editor:
+    if not editor or not editor.strip():
         return None
-    stripped = editor.strip()
-    if os.path.isfile(stripped) and ("\\" in stripped or " " in stripped):
-        return f'"{stripped.replace("\\", "/")}"'
-    if "\\" not in stripped:
+    argv = _parse_windows_editor(editor)
+    if not argv:
         return None
-    return stripped.replace("\\", "/")
+    return shlex.join(argv)
 
 
 def ls(

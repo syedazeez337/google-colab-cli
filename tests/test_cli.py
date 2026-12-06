@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, call, patch
@@ -776,18 +777,76 @@ def test_cli_edit_download_network_error_fails_cleanly(
 
 
 def test_resolve_windows_editor_normalizes_backslashes(monkeypatch, tmp_path):
+    import shlex
     from colab_cli.commands import files
 
     monkeypatch.setattr(files.sys, "platform", "win32")
     monkeypatch.delenv("VISUAL", raising=False)
     monkeypatch.setenv("EDITOR", r"C:\Tools\code.cmd --wait")
-    assert files._resolve_windows_editor() == "C:/Tools/code.cmd --wait"
+    parsed = shlex.split(files._resolve_windows_editor())
+    assert parsed == [r"C:\Tools\code.cmd", "--wait"]
 
-    exe = tmp_path / "My Editor" / "edit.exe"
-    exe.parent.mkdir()
+    exe = tmp_path / "Program Files" / "My Editor" / "edit.exe"
+    exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
+
+    # Bare path with spaces
     monkeypatch.setenv("EDITOR", str(exe))
-    assert files._resolve_windows_editor() == f'"{str(exe).replace(chr(92), "/")}"'
+    assert shlex.split(files._resolve_windows_editor()) == [str(exe)]
+
+    # Unquoted path with spaces + flags (including quoted flag value)
+    monkeypatch.setenv("EDITOR", f'{exe} --wait --profile "Work Profile"')
+    assert shlex.split(files._resolve_windows_editor()) == [
+        str(exe),
+        "--wait",
+        "--profile",
+        "Work Profile",
+    ]
+
+    # Explicitly quoted path with spaces + flags
+    monkeypatch.setenv("EDITOR", f'"{exe}" --wait')
+    assert shlex.split(files._resolve_windows_editor()) == [str(exe), "--wait"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows real editor invocation")
+def test_windows_edit_runs_unquoted_spaced_editor_with_flags(
+    monkeypatch, tmp_path, mock_store, mock_common_state
+):
+    import json
+    import sys
+
+    mock_store.get.return_value = MagicMock()
+    mock_common_state.resolve_session.return_value = "s1"
+
+    editor_dir = tmp_path / "Program Files" / "My Editor"
+    editor_dir.mkdir(parents=True)
+    argv_out = tmp_path / "argv.json"
+    helper_py = editor_dir / "record.py"
+    helper_py.write_text(
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(argv_out)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "p = pathlib.Path(sys.argv[-1])\n"
+        "p.write_text(p.read_text(encoding='utf-8') + 'edited\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    cmd_shim = editor_dir / "myed.cmd"
+    cmd_shim.write_text(
+        f'@echo off\r\n"{sys.executable}" "{helper_py}" %*\r\n',
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.setenv("EDITOR", f"{cmd_shim} --wait")
+
+    with patch("colab_cli.commands.files.ContentsClient") as mock_contents:
+        mock_contents.return_value.download.side_effect = FileNotFoundError("new")
+        res = runner.invoke(app, ["edit", "-s", "s1", "content/hello.txt"])
+
+    assert res.exit_code == 0, res.output
+    mock_contents.return_value.upload.assert_called_once()
+    recorded = json.loads(argv_out.read_text(encoding="utf-8"))
+    assert recorded[0] == "--wait"
+    assert recorded[-1].endswith(".txt")
 
 
 def _make_400_error(message="Bad Request"):
