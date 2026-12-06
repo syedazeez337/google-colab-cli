@@ -364,11 +364,14 @@ def run_command(
             exit_code = _exit_code_from_outputs(outputs)
             if exit_code != 0:
                 cleanup_reason = "run_failed"
-            state.history.log_event(
-                name,
-                "execution",
-                {"code": payload, "outputs": outputs, "via": "run"},
-            )
+            history_entry = {
+                "code": _build_script_payload(script, script_args, {}),
+                "outputs": outputs,
+                "via": "run",
+            }
+            if env_vars:
+                history_entry["env_keys"] = list(env_vars.keys())
+            state.history.log_event(name, "execution", history_entry)
     finally:
         s.running = None
         state.store.add(s)

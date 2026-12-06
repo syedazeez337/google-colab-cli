@@ -15,6 +15,7 @@
 import contextlib
 import json
 import os
+import sys
 import tempfile
 from datetime import datetime
 from typing import Dict, Optional, Tuple, Iterator, IO
@@ -61,6 +62,145 @@ class Settings(BaseModel):
 
 
 _OWNER_ONLY_MODE = 0o600
+_WINDOWS_USER_SID: Optional[str] = None
+
+
+def _get_windows_user_sid() -> Optional[str]:
+    """Return the current process user's Windows SID string, cached per process."""
+    global _WINDOWS_USER_SID
+    if _WINDOWS_USER_SID is not None:
+        return _WINDOWS_USER_SID
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.LPWSTR),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    TOKEN_QUERY = 0x0008
+    TokenUser = 1
+
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)
+    ):
+        return None
+    try:
+        size = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, TokenUser, None, 0, ctypes.byref(size))
+        if not size.value:
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(
+            token, TokenUser, buf, size.value, ctypes.byref(size)
+        ):
+            return None
+        sid_ptr = ctypes.c_void_p.from_buffer(buf).value
+        str_sid = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(
+            ctypes.c_void_p(sid_ptr), ctypes.byref(str_sid)
+        ):
+            return None
+        try:
+            _WINDOWS_USER_SID = str_sid.value
+            return _WINDOWS_USER_SID
+        finally:
+            kernel32.LocalFree(str_sid)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _make_private_windows(path: str) -> None:
+    """Apply an owner-only protected NTFS DACL to ``path`` via Win32 advapi32."""
+    if not os.path.exists(path):
+        return
+    sid = _get_windows_user_sid()
+    if not sid:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+    advapi32.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+
+    SDDL_REVISION_1 = 1
+    SE_FILE_OBJECT = 1
+    DACL_SECURITY_INFORMATION = 0x00000004
+    PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+
+    sddl = f"D:P(A;;FA;;;{sid})"
+    sd = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, SDDL_REVISION_1, ctypes.byref(sd), None
+    ):
+        return
+    try:
+        present = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorDacl(
+            sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ):
+            return
+        advapi32.SetNamedSecurityInfoW(
+            path,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            dacl,
+            None,
+        )
+    finally:
+        kernel32.LocalFree(sd)
 
 
 def private_opener(path: str, flags: int) -> int:
@@ -73,6 +213,10 @@ def private_opener(path: str, flags: int) -> int:
 
 def make_private(path: str) -> None:
     """Restricts an existing file to owner-only access, ignoring errors."""
+    if sys.platform == "win32":
+        with contextlib.suppress(Exception):
+            _make_private_windows(path)
+        return
     with contextlib.suppress(OSError):
         os.chmod(path, _OWNER_ONLY_MODE)
 

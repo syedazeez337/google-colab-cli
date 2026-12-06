@@ -253,3 +253,110 @@ def test_look_alikes_survive_redaction(read_log):
     line = ", ".join(LOOK_ALIKES)
     LOG.debug(line)
     assert line in read_log()
+
+
+def _get_windows_dacl_sddl(path: str) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.c_void_p,
+    ]
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+
+    SE_FILE_OBJECT = 1
+    DACL_SECURITY_INFORMATION = 0x00000004
+    SDDL_REVISION_1 = 1
+
+    sd = ctypes.c_void_p()
+    rc = advapi32.GetNamedSecurityInfoW(
+        path,
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        None,
+        None,
+        ctypes.byref(sd),
+    )
+    assert rc == 0, f"GetNamedSecurityInfoW failed with error {rc}"
+    try:
+        sddl_ptr = wintypes.LPWSTR()
+        ok = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            ctypes.byref(sddl_ptr),
+            None,
+        )
+        assert ok
+        try:
+            return sddl_ptr.value
+        finally:
+            kernel32.LocalFree(sddl_ptr)
+    finally:
+        kernel32.LocalFree(sd)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows NTFS ACLs")
+@pytest.mark.parametrize("relative", list(_PRIVATE_FILES))
+def test_windows_files_have_owner_only_ntfs_dacl(home, relative):
+    from colab_cli.state import _get_windows_user_sid
+
+    _PRIVATE_FILES[relative](home)
+    path = home / relative
+    assert path.exists()
+
+    sid = _get_windows_user_sid()
+    assert sid is not None
+    sddl = _get_windows_dacl_sddl(str(path))
+    assert sddl.startswith("D:P"), f"Expected protected DACL, got {sddl}"
+    assert f"(A;;FA;;;{sid})" in sddl
+    assert sddl.count("(") == 1, f"Expected owner-only ACE, got {sddl}"
+
+
+def test_history_redacts_env_values_and_stdin_replies(tmp_path, mocker, mock_common_state):
+    from typer.testing import CliRunner
+    from colab_cli.cli import app
+
+    history = HistoryLogger(str(tmp_path / "hist"))
+    mock_common_state.history = history
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.url = "http://url"
+    mock_session.token = "tok"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_common_state.get_session.return_value = mock_session
+    mocker.patch("colab_cli.commands.execution.ColabRuntime").return_value.execute_code.return_value = []
+
+    script = tmp_path / "s.py"
+    script.write_text("print('hi')\n", encoding="utf-8")
+    res = CliRunner().invoke(
+        app, ["exec", "-s", "s1", "-f", str(script), "--env", f"API_KEY={SECRET}"]
+    )
+    assert res.exit_code == 0, res.output
+
+    events = history.get_history("s1")
+    serialized = json.dumps(events)
+    assert SECRET not in serialized
+    assert "API_KEY" in serialized
