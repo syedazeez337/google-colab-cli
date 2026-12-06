@@ -315,3 +315,29 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     out = capsys.readouterr().out
     assert url in out
     assert "Opened the authorization page" not in out
+
+
+def test_wait_for_consent_confirmation_uses_conin_on_windows(monkeypatch):
+    import io
+    from colab_cli.commands import automation
+
+    monkeypatch.setattr(automation.sys, "platform", "win32")
+    opened = []
+
+    def fake_open(path, *args, **kwargs):
+        opened.append(path)
+        return io.StringIO("\n")
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    assert automation._wait_for_consent_confirmation() is True
+    assert opened == ["CONIN$"]
+
+
+def test_wait_for_consent_confirmation_returns_false_on_eof(monkeypatch):
+    import io
+    from colab_cli.commands import automation
+
+    monkeypatch.setattr(automation.sys, "platform", "win32")
+    monkeypatch.setattr("builtins.open", MagicMock(side_effect=OSError("no console")))
+    monkeypatch.setattr(automation.sys, "stdin", io.StringIO(""))
+    assert automation._wait_for_consent_confirmation() is False

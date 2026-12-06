@@ -15,6 +15,7 @@
 import base64
 import html2text
 import logging
+import os
 import sys
 import tempfile
 import webbrowser
@@ -61,18 +62,33 @@ def open_url_in_browser(url: str) -> bool:
         return False
 
 
+def _supports_kitty_graphics() -> bool:
+    """Return True if stdout is a TTY known to support the Kitty Graphics Protocol."""
+    if not (sys.stdout is not None and sys.stdout.isatty()):
+        return False
+    if os.environ.get("KITTY_WINDOW_ID") or os.environ.get("GHOSTTY_RESOURCES_DIR"):
+        return True
+    term = os.environ.get("TERM", "").lower()
+    term_program = os.environ.get("TERM_PROGRAM", "").lower()
+    return (
+        "kitty" in term
+        or "ghostty" in term
+        or term_program in ("kitty", "ghostty", "wezterm")
+        or bool(os.environ.get("WEZTERM_PANE"))
+    )
+
+
 def print_kitty(image_bytes: bytes):
     """
     Outputs an image using the Kitty Graphics Protocol.
     Expects PNG bytes.
 
-    No-op when stdout is not a TTY: the escape sequence is meaningless to a
-    file/pipe and visually corrupts captured output (e.g. when piping
-    `colab exec` into a shell tool, redirecting to a log file, or running
-    under non-Kitty terminals). Callers still get the image via
+    No-op when stdout is not a Kitty-capable TTY: the escape sequence is
+    meaningless to pipes and unsupported terminals (including Windows Terminal,
+    PowerShell, and conhost.exe). Callers still get the image via
     `handle_image`'s file-write path.
     """
-    if not sys.stdout.isatty():
+    if not _supports_kitty_graphics():
         return
     try:
         b64_data = base64.b64encode(image_bytes).decode("ascii")
@@ -102,8 +118,8 @@ def render_display_data(data: dict) -> Union[Markdown, Text, None]:
 
 def handle_image(image_b64: str, mime_type: str = "image/png", target_path: str = None):
     image_bytes = base64.b64decode(image_b64)
-    # Print inline using Kitty protocol
-    print_kitty(image_bytes)
+    if mime_type == "image/png":
+        print_kitty(image_bytes)
 
     if target_path:
         # If a target path is specified, save it there

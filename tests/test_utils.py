@@ -28,12 +28,22 @@ from colab_cli.utils import (
 
 
 @patch("colab_cli.utils.sys.stdout.isatty", return_value=True)
-def test_print_kitty_emits_escape_sequence_on_tty(_mock_isatty, capsys):
+def test_print_kitty_emits_escape_sequence_on_tty(_mock_isatty, monkeypatch, capsys):
+    monkeypatch.setenv("KITTY_WINDOW_ID", "1")
     print_kitty(b"fake-png-bytes")
     captured = capsys.readouterr()
     assert "_Ga=T,f=100;" in captured.out
     b64 = base64.b64encode(b"fake-png-bytes").decode("ascii")
     assert b64 in captured.out
+
+
+@patch("colab_cli.utils.sys.stdout.isatty", return_value=True)
+def test_print_kitty_silent_on_non_kitty_tty(_mock_isatty, monkeypatch, capsys):
+    for var in ("KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "WEZTERM_PANE", "TERM_PROGRAM"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    print_kitty(b"fake-png-bytes")
+    assert capsys.readouterr().out == ""
 
 
 @patch("colab_cli.utils.sys.stdout.isatty", return_value=False)

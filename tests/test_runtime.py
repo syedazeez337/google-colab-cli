@@ -243,3 +243,35 @@ def test_colab_runtime_stdin_logging():
     mock_history.log_event.assert_any_call(
         "test-s", "input_reply", {"value": "REDACTED"}
     )
+
+
+def test_colab_runtime_stdin_jupyter_msg_sends_reply():
+    mock_history = MagicMock()
+    runtime = ColabRuntime(
+        "http://url", "token", session_name="test-s", history=mock_history
+    )
+    mock_kc = MagicMock()
+    runtime._kernel_client = mock_kc
+
+    request_msg = {
+        "header": {"msg_type": "input_request"},
+        "content": {"prompt": "Enter code: ", "password": True},
+    }
+
+    def fake_execute(code, allow_stdin=False, stdin_hook=None):
+        stdin_hook(request_msg)
+        return {"outputs": []}
+
+    mock_kc.execute.side_effect = fake_execute
+
+    with patch("colab_cli.runtime.getpass.getpass", return_value="secret-code") as gp:
+        runtime.execute_code("code", allow_stdin=True)
+
+    gp.assert_called_once_with("Enter code: ")
+    mock_kc._manager.client.input.assert_called_once_with("secret-code")
+    mock_history.log_event.assert_any_call(
+        "test-s", "stdin_request", {"prompt": "Enter code: "}
+    )
+    mock_history.log_event.assert_any_call(
+        "test-s", "input_reply", {"value": "REDACTED"}
+    )

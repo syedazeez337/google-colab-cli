@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import getpass
 import logging
 import queue
 import time
@@ -211,21 +212,37 @@ class ColabRuntime:
             original_stdin_hook = stdin_hook
 
             def wrapped_stdin_hook(prompt):
+                is_jupyter_msg = isinstance(prompt, dict)
+                if is_jupyter_msg:
+                    content = prompt.get("content", {})
+                    prompt_text = content.get("prompt", "")
+                    is_password = bool(content.get("password", False))
+                else:
+                    prompt_text = str(prompt)
+                    is_password = False
+
                 if self.history and self.session_name:
                     self.history.log_event(
-                        self.session_name, "stdin_request", {"prompt": prompt}
+                        self.session_name, "stdin_request", {"prompt": prompt_text}
                     )
 
-                res = (
-                    original_stdin_hook(prompt)
-                    if original_stdin_hook
-                    else input(prompt)
-                )
+                if original_stdin_hook:
+                    res = original_stdin_hook(prompt)
+                elif is_password:
+                    res = getpass.getpass(prompt_text)
+                else:
+                    res = input(prompt_text)
 
                 if self.history and self.session_name:
                     self.history.log_event(
                         self.session_name, "input_reply", {"value": "REDACTED"}
                     )
+                if is_jupyter_msg and res is not None:
+                    ws_client = getattr(
+                        getattr(self._kernel_client, "_manager", None), "client", None
+                    )
+                    if ws_client is not None and hasattr(ws_client, "input"):
+                        ws_client.input(res)
                 return res
 
             kwargs: Dict[str, Any] = {

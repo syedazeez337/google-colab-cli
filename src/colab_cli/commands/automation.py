@@ -102,6 +102,24 @@ def _send_colab_reply(wsclient, deserialize_msg, msg_id) -> None:
     wsclient.stdin_channel.send(reply)
 
 
+def _wait_for_consent_confirmation() -> bool:
+    """Wait for the user to press Enter on the controlling console (or stdin).
+
+    Returns False on EOF or unavailable input so callers do not proceed with
+    credential propagation before the user has confirmed consent.
+    """
+    tty_path = "CONIN$" if sys.platform == "win32" else "/dev/tty"
+    try:
+        with open(tty_path, "r", encoding="utf-8") as tty:
+            return tty.readline() != ""
+    except OSError:
+        try:
+            line = sys.stdin.readline()
+            return line != ""
+        except Exception:
+            return False
+
+
 def show_drive_auth_url(uri: str) -> bool:
     """Print the Drive consent URL and try to open it in the browser.
 
@@ -193,18 +211,14 @@ def run_automation(
                 state.history.log_event(s.name, "drive_auth_needed", {"uri": uri})
                 sys.stdout.write("Press Enter after you have granted access... ")
                 sys.stdout.flush()
-                try:
-                    with open("/dev/tty") as tty:
-                        tty.readline()
-                except (FileNotFoundError, OSError, IOError):
-                    # Windows has no /dev/tty; fall back to stdin.
-                    try:
-                        sys.stdin.readline()
-                    except Exception:
-                        try:
-                            input()
-                        except Exception:
-                            pass
+                confirmed = _wait_for_consent_confirmation()
+                if not confirmed:
+                    typer.echo(
+                        "\n[colab] Drive authorization cancelled (EOF waiting for confirmation).",
+                        err=True,
+                    )
+                    _send_colab_reply(wsclient, deserialize_msg, msg_id)
+                    return True
 
             typer.echo("[colab] Authorizing VM...")
             params["dryrun"] = "false"

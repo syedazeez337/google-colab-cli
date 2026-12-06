@@ -527,8 +527,8 @@ def _get_adc_credentials() -> Credentials:
     if not creds:
         typer.echo(
             "No valid default credentials found. To authenticate, run:\n\n"
-            "  gcloud auth application-default login \\\n"
-            "      --scopes=openid,"
+            "  gcloud auth application-default login "
+            "--scopes=openid,"
             "https://www.googleapis.com/auth/cloud-platform,"
             "https://www.googleapis.com/auth/userinfo.email,"
             "https://www.googleapis.com/auth/colaboratory\n",
