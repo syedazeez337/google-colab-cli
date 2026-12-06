@@ -15,6 +15,7 @@
 import contextlib
 import json
 import os
+import tempfile
 from datetime import datetime
 from typing import Dict, Optional, Tuple, Iterator, IO
 
@@ -92,14 +93,28 @@ class _LockedFileStore:
         make_private(self.path)
 
     def _ensure_dir(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        parent = os.path.dirname(os.path.abspath(self.path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
 
-    def _write_data(self, f: IO, data: str):
-        f.seek(0)
-        f.truncate()
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    def _write_atomic(self, data: str):
+        self._ensure_dir()
+        parent = os.path.dirname(os.path.abspath(self.path))
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".tmp-", suffix=".json", dir=parent
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            make_private(tmp_path)
+            os.replace(tmp_path, self.path)
+            make_private(self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+            raise
 
     @contextlib.contextmanager
     def _lock_shared(self) -> Iterator[Optional[IO]]:
@@ -107,14 +122,13 @@ class _LockedFileStore:
             yield None
             return
         with self._rwlock.read_lock():
-            with open(self.path, "r") as f:
+            with open(self.path, "r", encoding="utf-8") as f:
                 yield f
 
     @contextlib.contextmanager
-    def _lock_exclusive(self) -> Iterator[IO]:
+    def _lock_exclusive_path(self) -> Iterator[str]:
         with self._rwlock.write_lock():
-            with open(self.path, "a+", opener=private_opener) as f:
-                yield f
+            yield self.path
 
 
 class SettingsStore(_LockedFileStore):
@@ -137,8 +151,8 @@ class SettingsStore(_LockedFileStore):
                 return Settings()
 
     def save(self, settings: Settings):
-        with self._lock_exclusive() as f:
-            self._write_data(f, settings.model_dump_json(indent=2))
+        with self._lock_exclusive_path():
+            self._write_atomic(settings.model_dump_json(indent=2))
 
 
 class StateStore(_LockedFileStore):
@@ -158,17 +172,23 @@ class StateStore(_LockedFileStore):
         except Exception:
             return {}
 
-    def _save_raw(self, f, sessions: Dict[str, SessionState]):
+    def _load_from_disk(self) -> Dict[str, SessionState]:
+        if not os.path.exists(self.path):
+            return {}
+        with open(self.path, "r", encoding="utf-8") as f:
+            return self._load_raw(f)
+
+    def _save_to_disk(self, sessions: Dict[str, SessionState]):
         content = json.dumps(
             {k: v.model_dump(mode="json") for k, v in sessions.items()}, indent=2
         )
-        self._write_data(f, content)
+        self._write_atomic(content)
 
     def add(self, state: SessionState):
-        with self._lock_exclusive() as f:
-            sessions = self._load_raw(f)
+        with self._lock_exclusive_path():
+            sessions = self._load_from_disk()
             sessions[state.name] = state
-            self._save_raw(f, sessions)
+            self._save_to_disk(sessions)
 
     def get(self, name: str) -> Optional[SessionState]:
         with self._lock_shared() as f:
@@ -178,11 +198,11 @@ class StateStore(_LockedFileStore):
             return sessions.get(name)
 
     def remove(self, name: str):
-        with self._lock_exclusive() as f:
-            sessions = self._load_raw(f)
+        with self._lock_exclusive_path():
+            sessions = self._load_from_disk()
             if name in sessions:
                 del sessions[name]
-                self._save_raw(f, sessions)
+                self._save_to_disk(sessions)
 
     def list(self) -> Dict[str, SessionState]:
         with self._lock_shared() as f:

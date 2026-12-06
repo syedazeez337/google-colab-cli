@@ -33,6 +33,7 @@ See docs/05_run_command.md for the full design.
 import datetime
 import logging
 import os
+import tokenize
 import uuid
 from typing import List, Optional
 
@@ -80,7 +81,7 @@ def _build_script_payload(
     traceback line numbers from user code remain close to the original.
     """
     basename = os.path.basename(script_path)
-    with open(script_path, "r", encoding="utf-8") as f:
+    with tokenize.open(script_path) as f:
         body = f.read()
 
     # `repr()` produces a safe, round-trippable Python literal for arbitrary

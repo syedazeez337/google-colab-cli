@@ -136,7 +136,7 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
             priv_path = expanded
             pub_path = expanded.with_suffix(".pub")
         if pub_path.exists():
-            if pubkey := pub_path.read_text().strip():
+            if pubkey := pub_path.read_text(encoding="utf-8").strip():
                 return pubkey
         target = str(priv_path) if priv_path.exists() else identity
         return _pubkey_from_identity(target)
@@ -145,7 +145,7 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
     for name in _KEY_TYPES:
         candidate = ssh_dir / name
         if candidate.exists():
-            return candidate.read_text().strip()
+            return candidate.read_text(encoding="utf-8").strip()
     typer.echo(
         "[colab] no SSH public key found in ~/.ssh/. Run "
         "`ssh-keygen -t ed25519` to generate one, or pass --identity.",

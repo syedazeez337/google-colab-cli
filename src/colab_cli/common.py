@@ -255,7 +255,7 @@ def setup_logging(log_to_stderr: bool):
     with contextlib.suppress(OSError):
         open(log_path, "a", opener=private_opener).close()
     make_private(log_path)
-    file_handler = logging.FileHandler(log_path)
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setFormatter(_RedactingFormatter(log_format))
     logger.addHandler(file_handler)
 

@@ -13,22 +13,60 @@
 # limitations under the License.
 
 import datetime
+import hashlib
 import json
 import os
+import re
 from typing import Any, Dict, List
 
 from colab_cli.state import make_private, private_opener
+
+_SAFE_PLAIN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+_ENCODED_PREFIX = "_s_"
+
+
+def _is_plain_safe_name(session_name: str) -> bool:
+    """True when session_name is safe as a literal filename on all filesystems."""
+    return bool(
+        _SAFE_PLAIN_NAME_RE.fullmatch(session_name)
+        and session_name not in _WINDOWS_RESERVED_NAMES
+        and not session_name.startswith(_ENCODED_PREFIX)
+    )
+
+
+def _history_filename(session_name: str) -> str:
+    """Map an arbitrary session alias to a collision-free, Windows-safe filename."""
+    if _is_plain_safe_name(session_name):
+        return f"{session_name}.jsonl"
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", session_name).strip("_")[:32] or "session"
+    digest = hashlib.sha256(session_name.encode("utf-8")).hexdigest()[:12]
+    return f"{_ENCODED_PREFIX}{slug}_{digest}.jsonl"
 
 
 class HistoryLogger:
     def __init__(self, log_dir: str = "~/.config/colab-cli/history"):
         self.log_dir = os.path.expanduser(log_dir)
         os.makedirs(self.log_dir, exist_ok=True)
-        for session_name in self.list_sessions():
-            make_private(self._get_log_path(session_name))
+        for fname in self._iter_log_files():
+            make_private(os.path.join(self.log_dir, fname))
+
+    def _iter_log_files(self) -> List[str]:
+        if not os.path.exists(self.log_dir):
+            return []
+        return [f for f in os.listdir(self.log_dir) if f.endswith(".jsonl")]
 
     def _get_log_path(self, session_name: str) -> str:
-        return os.path.join(self.log_dir, f"{session_name}.jsonl")
+        return os.path.join(self.log_dir, _history_filename(session_name))
 
     def log_event(self, session_name: str, event_type: str, data: Dict[str, Any]):
         """
@@ -45,16 +83,34 @@ class HistoryLogger:
         log_path = self._get_log_path(session_name)
         event = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "session_name": session_name,
             "event_type": event_type,
             **data,
         }
         with open(log_path, "a", encoding="utf-8", opener=private_opener) as f:
             f.write(json.dumps(event) + "\n")
+        make_private(log_path)
+
+    def _session_name_for_file(self, fname: str) -> str:
+        if not fname.startswith(_ENCODED_PREFIX):
+            return fname[:-6]
+        full_path = os.path.join(self.log_dir, fname)
+        try:
+            with open(full_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        data = json.loads(line)
+                        if isinstance(data, dict) and isinstance(
+                            data.get("session_name"), str
+                        ):
+                            return data["session_name"]
+                        break
+        except Exception:
+            pass
+        return fname[:-6]
 
     def list_sessions(self) -> List[str]:
-        if not os.path.exists(self.log_dir):
-            return []
-        return [f[:-6] for f in os.listdir(self.log_dir) if f.endswith(".jsonl")]
+        return [self._session_name_for_file(f) for f in self._iter_log_files()]
 
     def get_history(self, session_name: str) -> List[Dict[str, Any]]:
         log_path = self._get_log_path(session_name)

@@ -296,14 +296,14 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
     """
     client_config = None
     if os.path.exists(config_path):
-        with open(config_path, "r") as f:
+        with open(config_path, "r", encoding="utf-8") as f:
             client_config = json.load(f)
     else:
         # Last resort: try inlined config
         try:
             config_resource = resources.files("colab_cli").joinpath("oauth_config.json")
             if config_resource.is_file():
-                client_config = json.loads(config_resource.read_text())
+                client_config = json.loads(config_resource.read_text(encoding="utf-8"))
         except Exception as e:
             logger.debug(f"Failed to load inlined config: {e}")
 

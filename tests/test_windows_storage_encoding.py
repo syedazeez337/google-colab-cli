@@ -1,0 +1,109 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Cross-platform and Windows storage, encoding, BOM, and filename tests."""
+
+import json
+import os
+from unittest.mock import MagicMock
+
+import nbformat
+import pytest
+from typer.testing import CliRunner
+
+from colab_cli.cli import app
+from colab_cli.commands.run import _build_script_payload
+from colab_cli.history import HistoryLogger
+from colab_cli.state import SessionState, Settings, SettingsStore, StateStore, UpdateNotice
+
+runner = CliRunner()
+
+
+def test_state_store_bare_relative_filename(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    store = StateStore("sessions.json")
+    store.add(SessionState(name="rel", token="t", url="http://u", endpoint="e"))
+    assert store.get("rel") is not None
+    assert (tmp_path / "sessions.json").exists()
+
+
+def test_settings_store_unicode_and_atomic_write(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(str(path))
+    original = Settings(
+        update_notices=[UpdateNotice(affects="<9.0.0", message="日本語 notice 🚀")]
+    )
+    store.save(original)
+    reloaded = store.load()
+    assert reloaded.update_notices[0].message == "日本語 notice 🚀"
+
+    monkeypatch.setattr(os, "replace", MagicMock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        store.save(Settings(latest_version="9.9.9"))
+
+    assert path.stat().st_size > 0
+    assert json.loads(path.read_text(encoding="utf-8"))["update_notices"][0][
+        "message"
+    ] == "日本語 notice 🚀"
+
+
+def test_history_windows_safe_and_case_distinct_names(tmp_path):
+    logger = HistoryLogger(log_dir=str(tmp_path))
+    names = ["build", "Build", "foo:bar", "CON", "NUL", "a/b\\c?*", "s1"]
+    for name in names:
+        logger.log_event(name, "execution", {"code": f"print({name!r})"})
+
+    listed = set(logger.list_sessions())
+    assert listed == set(names)
+    for name in names:
+        events = logger.get_history(name)
+        assert len(events) == 1
+        assert events[0]["code"] == f"print({name!r})"
+
+
+def test_run_build_script_payload_strips_utf8_bom(tmp_path):
+    script = tmp_path / "bom_script.py"
+    script.write_bytes("\ufeff# -*- coding: utf-8 -*-\nprint('日本語')\n".encode("utf-8"))
+    payload = _build_script_payload(str(script), [])
+    assert "\ufeff" not in payload
+    compile(payload, str(script), "exec")
+
+
+def test_exec_handles_bom_uppercase_ipynb_and_utf8_py(
+    tmp_path, mocker, mock_common_state
+):
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.url = "http://url"
+    mock_session.token = "tok"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_common_state.get_session.return_value = mock_session
+
+    mock_rt = mocker.patch("colab_cli.commands.execution.ColabRuntime").return_value
+    mock_rt.execute_code.return_value = []
+
+    nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("print('日本語')")])
+    nb_path = tmp_path / "DEMO.IPYNB"
+    nb_path.write_bytes(("\ufeff" + nbformat.writes(nb)).encode("utf-8"))
+
+    res_nb = runner.invoke(app, ["exec", "-s", "s1", "-f", str(nb_path)])
+    assert res_nb.exit_code == 0, res_nb.output
+    assert (tmp_path / "DEMO_output.ipynb").exists()
+
+    py_path = tmp_path / "utf8_bom.py"
+    py_path.write_bytes("\ufeffprint('こんにちは 🚀')\n".encode("utf-8"))
+    res_py = runner.invoke(app, ["exec", "-s", "s1", "-f", str(py_path)])
+    assert res_py.exit_code == 0, res_py.output
