@@ -196,16 +196,32 @@ def test_pypi_upgrade_uses_pip_hint_windows(
     app_version("1.0.0")
     mock_pypi({"info": {"version": "1.1.0"}})
     fake_settings()
-    mocker.patch("sys.executable", "/usr/bin/python")
+    mocker.patch("sys.executable", r"C:\Python312\python.exe")
     mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
 
     result = runner.invoke(app, ["update"])
     assert result.exit_code == 0
     assert "available: 1.1.0 (current: 1.0.0)" in result.output
-    assert (
-        "You can run 'colab update --install' to upgrade in place." not in result.output
-    )
+    assert "You can run 'colab update --install' to upgrade in place." in result.output
     assert "Run 'pip install --upgrade google-colab-cli' to update." in result.output
+
+
+def test_pypi_upgrade_uses_uv_hint_windows(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\Azeez\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe",
+    )
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "You can run 'colab update --install' to upgrade in place." in result.output
+    assert "Run 'uv tool install -U google-colab-cli' to update." in result.output
 
 
 def test_explicit_update_omits_disable_hint(app_version, fake_settings, mock_pypi):
@@ -519,18 +535,72 @@ def test_install_flag_runs_uv_tool_install(
 def test_install_flag_errors_on_unsupported_platform(
     mocker, app_version, fake_settings, mock_pypi
 ):
-    """`--install` is gated to Linux and macOS; on other platforms the command must
+    """`--install` is gated to Linux, macOS, and Windows; other platforms must
     exit non-zero with an explanatory message and skip the pip subprocess."""
     app_version("1.0.0")
     mock_pypi({"info": {"version": "1.1.0"}})
     fake_settings()
-    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="FreeBSD")
     run = mocker.patch("colab_cli.auto_update.subprocess.run")
 
     result = runner.invoke(app, ["update", "--install"])
     assert result.exit_code != 0
     assert run.call_count == 0
-    assert "only supported on Linux and macOS" in result.output
+    assert "only supported on Linux, macOS, and Windows" in result.output
+
+
+def test_install_flag_runs_on_windows_uv_and_parks_exe(
+    mocker, tmp_path, app_version, fake_settings, mock_pypi
+):
+    """On Windows, `--install` detects uv tool paths and parks colab.exe before upgrading."""
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    scripts = tmp_path / "uv" / "tools" / "google-colab-cli" / "Scripts"
+    scripts.mkdir(parents=True)
+    py_exe = scripts / "python.exe"
+    py_exe.write_bytes(b"")
+    colab_exe = scripts / "colab.exe"
+    colab_exe.write_bytes(b"old-launcher")
+
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+    mocker.patch("sys.executable", str(py_exe))
+
+    def fake_run(cmd):
+        assert not colab_exe.exists()
+        assert (scripts / "colab.exe.old").exists()
+        colab_exe.write_bytes(b"new-launcher")
+        return mocker.Mock(returncode=0)
+
+    run = mocker.patch("colab_cli.auto_update.subprocess.run", side_effect=fake_run)
+
+    result = runner.invoke(app, ["update", "--install"])
+    assert result.exit_code == 0
+    assert run.call_args[0][0] == ["uv", "tool", "install", "-U", "google-colab-cli"]
+    assert colab_exe.read_bytes() == b"new-launcher"
+
+
+def test_install_flag_windows_restores_exe_on_failure(
+    mocker, tmp_path, app_version, fake_settings, mock_pypi
+):
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    py_exe = tmp_path / "python.exe"
+    py_exe.write_bytes(b"")
+    colab_exe = tmp_path / "colab.exe"
+    colab_exe.write_bytes(b"old-launcher")
+
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+    mocker.patch("sys.executable", str(py_exe))
+    mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        return_value=mocker.Mock(returncode=1),
+    )
+
+    result = runner.invoke(app, ["update", "--install"])
+    assert result.exit_code == 1
+    assert colab_exe.read_bytes() == b"old-launcher"
 
 
 def test_install_flag_runs_on_macos(mocker, app_version, fake_settings, mock_pypi):

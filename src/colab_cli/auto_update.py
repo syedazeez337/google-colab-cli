@@ -22,8 +22,11 @@ notices fetched from a movable GitHub tag (`notices_url`), the on-disk
 command (`commands/utility.py`) delegates to `check_for_updates`.
 """
 
+import contextlib
 import json
 import logging
+import os
+from pathlib import Path
 import platform
 import re
 import subprocess
@@ -58,7 +61,16 @@ logger = logging.getLogger(__name__)
 
 def is_self_install_supported() -> bool:
     """Return True if self-install (--install) is supported on the current platform."""
-    return platform.system() in ("Linux", "Darwin")
+    return platform.system() in ("Linux", "Darwin", "Windows")
+
+
+def _is_uv_tool_install(executable: Optional[str] = None) -> bool:
+    """Return True if the active Python executable lives inside a uv tools env."""
+    exe = (executable if executable is not None else sys.executable) or ""
+    parts = [p.lower() for p in re.split(r"[\\/]+", exe) if p]
+    return any(
+        parts[i] == "uv" and parts[i + 1] == "tools" for i in range(len(parts) - 1)
+    )
 
 
 def get_app_version() -> str:
@@ -273,7 +285,7 @@ def announce_notices(
 
 def _get_install_command() -> str:
     """Return the recommended installation command based on the environment."""
-    if is_self_install_supported() and "/uv/tools/" in (sys.executable or ""):
+    if is_self_install_supported() and _is_uv_tool_install():
         return f"uv tool install -U {PYPI_PACKAGE_NAME}"
     return f"pip install --upgrade {PYPI_PACKAGE_NAME}"
 
@@ -379,15 +391,49 @@ def run_background_check() -> None:
         check_for_updates(quiet=True)
 
 
+def _windows_launcher_paths() -> list[Path]:
+    """Return candidate colab.exe launcher paths that may be locked while running."""
+    if platform.system() != "Windows" or not sys.executable:
+        return []
+    candidates = [Path(sys.executable).parent / "colab.exe"]
+    return [p for p in candidates if p.is_file()]
+
+
+def _cleanup_stale_windows_launchers() -> None:
+    """Best-effort removal of .old launchers left by a prior Windows self-update."""
+    if platform.system() != "Windows" or not sys.executable:
+        return
+    old_exe = Path(sys.executable).parent / "colab.exe.old"
+    if old_exe.exists():
+        with contextlib.suppress(OSError):
+            old_exe.unlink()
+
+
 def self_install() -> None:
     """Upgrade the CLI in place, detecting uv vs pip."""
+    _cleanup_stale_windows_launchers()
 
-    if "/uv/tools/" in sys.executable:
+    if _is_uv_tool_install():
         cmd = ["uv", "tool", "install", "-U", PYPI_PACKAGE_NAME]
     else:
         cmd = [sys.executable, "-m", "pip", "install", "-U", PYPI_PACKAGE_NAME]
 
+    # On Windows, running .exe files cannot be overwritten in place, but they
+    # can be renamed while running so pip/uv can write the updated colab.exe.
+    parked: list[tuple[Path, Path]] = []
+    for exe in _windows_launcher_paths():
+        old_exe = exe.with_suffix(".exe.old")
+        with contextlib.suppress(OSError):
+            if old_exe.exists():
+                old_exe.unlink()
+            os.replace(exe, old_exe)
+            parked.append((exe, old_exe))
+
     typer.echo(f"[colab] Running: {' '.join(cmd)}")
     result = subprocess.run(cmd)
     if result.returncode != 0:
+        for exe, old_exe in parked:
+            if not exe.exists() and old_exe.exists():
+                with contextlib.suppress(OSError):
+                    os.replace(old_exe, exe)
         raise typer.Exit(code=result.returncode)
