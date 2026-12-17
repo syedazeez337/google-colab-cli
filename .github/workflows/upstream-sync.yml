@@ -1,0 +1,164 @@
+name: Upstream Sync
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Check and sync upstream/main
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.merge.outputs.status }}
+      sync_branch: ${{ steps.merge.outputs.sync_branch }}
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Fetch upstream and attempt merge
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          UPSTREAM_URL: https://github.com/googlecolab/google-colab-cli.git
+          SYNC_BRANCH: sync/upstream-main
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch upstream main
+
+          AHEAD_COUNT=$(git rev-list --count HEAD..upstream/main)
+          if [ "$AHEAD_COUNT" -eq 0 ]; then
+            echo "Already up to date with upstream/main."
+            echo "status=up_to_date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          COMMIT_LIST=$(git log --oneline HEAD..upstream/main)
+          echo "Found $AHEAD_COUNT new upstream commit(s) up to $UPSTREAM_SHA."
+
+          git checkout -B "$SYNC_BRANCH" origin/main
+
+          set +e
+          git merge --no-commit --no-ff upstream/main
+          MERGE_EXIT=$?
+          set -e
+
+          # If only uv.lock conflicted, resolve by keeping ours and regenerating via uv lock.
+          if [ "$MERGE_EXIT" -ne 0 ]; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            if [ "$CONFLICTS" = "uv.lock" ]; then
+              git checkout --ours uv.lock
+              git add uv.lock
+              MERGE_EXIT=0
+            fi
+          fi
+
+          if [ "$MERGE_EXIT" -eq 0 ]; then
+            uv lock
+            git add uv.lock
+            git commit -m "chore(sync): merge upstream/main (${UPSTREAM_SHA})"
+            git push --force-with-lease origin "$SYNC_BRANCH"
+
+            PR_BODY=$(cat <<EOF
+          Automated sync from \`googlecolab/google-colab-cli@main\` (\`${UPSTREAM_SHA}\`).
+
+          ### Upstream commits (${AHEAD_COUNT})
+          \`\`\`
+          ${COMMIT_LIST}
+          \`\`\`
+
+          ### Notes
+          - \`uv.lock\` was regenerated with \`uv lock\` to preserve this fork's pure-Python Windows ARM64 dependency graph.
+          - Review any changes to fork-owned files (\`auto_update.py\`, \`files.py\`, \`runtime.py\`, \`README.md\`, \`pyproject.toml\`) before merging.
+          EOF
+            )
+
+            EXISTING_PR=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+            if [ -n "$EXISTING_PR" ]; then
+              gh pr edit "$EXISTING_PR" \
+                --title "chore(sync): merge upstream/main (${UPSTREAM_SHA})" \
+                --body "$PR_BODY"
+            else
+              gh pr create \
+                --base main \
+                --head "$SYNC_BRANCH" \
+                --title "chore(sync): merge upstream/main (${UPSTREAM_SHA})" \
+                --body "$PR_BODY"
+            fi
+
+            # Close any stale conflict issue now that upstream merges cleanly.
+            OPEN_ISSUE=$(gh issue list --label "upstream-sync" --state open --json number --jq '.[0].number // empty')
+            if [ -n "$OPEN_ISSUE" ]; then
+              gh issue close "$OPEN_ISSUE" --comment "Resolved: upstream/main (${UPSTREAM_SHA}) now merges cleanly via \`${SYNC_BRANCH}\`."
+            fi
+
+            echo "status=pr_ready" >> "$GITHUB_OUTPUT"
+            echo "sync_branch=$SYNC_BRANCH" >> "$GITHUB_OUTPUT"
+          else
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+
+            gh label create "upstream-sync" --color "0E8A16" --description "Automated upstream sync notifications" --force || true
+
+            ISSUE_BODY=$(cat <<EOF
+          Automated sync from \`googlecolab/google-colab-cli@main\` (\`${UPSTREAM_SHA}\`) encountered merge conflicts and requires manual resolution.
+
+          ### Upstream commits (${AHEAD_COUNT})
+          \`\`\`
+          ${COMMIT_LIST}
+          \`\`\`
+
+          ### Conflicting files
+          \`\`\`
+          ${CONFLICTS}
+          \`\`\`
+
+          ### Local resolution steps
+          \`\`\`bash
+          git fetch upstream
+          git merge upstream/main
+          # Resolve conflicts above, then regenerate lockfile:
+          uv lock
+          uv run ruff check .
+          uv run pytest tests/
+          \`\`\`
+          EOF
+            )
+
+            OPEN_ISSUE=$(gh issue list --label "upstream-sync" --state open --json number --jq '.[0].number // empty')
+            if [ -n "$OPEN_ISSUE" ]; then
+              gh issue edit "$OPEN_ISSUE" \
+                --title "Upstream sync conflict (${UPSTREAM_SHA})" \
+                --body "$ISSUE_BODY"
+            else
+              gh issue create \
+                --label "upstream-sync" \
+                --title "Upstream sync conflict (${UPSTREAM_SHA})" \
+                --body "$ISSUE_BODY"
+            fi
+
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          fi

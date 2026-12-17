@@ -29,7 +29,7 @@ Designed to support seamless developer productivity, headless automation, and AI
 
 Install the latest verified release from this fork (`syedazeez337/google-colab-cli`):
 
-### Windows (x64)
+### Windows (x64 & ARM64)
 
 ```powershell
 # 1. One-line PowerShell installer (recommended — auto-installs uv if missing, verifies SHA-256, updates User PATH)
@@ -44,7 +44,7 @@ uv tool install --python 3.12 https://github.com/syedazeez337/google-colab-cli/r
 # 4. Via pipx
 pipx install git+https://github.com/syedazeez337/google-colab-cli.git
 
-# 5. Via pip (inside a Python 3.12+ x64 virtualenv)
+# 5. Via pip (inside a Python 3.12+ virtualenv)
 pip install git+https://github.com/syedazeez337/google-colab-cli.git
 ```
 
@@ -74,7 +74,7 @@ uv tool uninstall google-colab-cli
 Install the bundled [`colab-operator`](skills/colab-operator/SKILL.md) skill and [Colab MCP Server](https://github.com/googlecolab/colab-mcp) (requires [`uv`](https://docs.astral.sh/uv/)) in [Google Antigravity](https://antigravity.google):
 
 ```bash
-agy plugin install https://github.com/googlecolab/google-colab-cli
+agy plugin install https://github.com/syedazeez337/google-colab-cli
 ```
 
 ---
