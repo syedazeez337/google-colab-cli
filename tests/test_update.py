@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from typer.testing import CliRunner
 
+from colab_cli import auto_update
 from colab_cli.cli import app
 from colab_cli.state import Settings, UpdateNotice
 
@@ -214,7 +215,7 @@ def test_pypi_upgrade_uses_uv_hint_windows(
     fake_settings()
     mocker.patch(
         "sys.executable",
-        r"C:\Users\Azeez\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe",
+        r"C:\Users\user\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe",
     )
     mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
 
@@ -530,6 +531,21 @@ def test_install_flag_runs_uv_tool_install(
     args, _ = run.call_args
     cmd = args[0]
     assert cmd == ["uv", "tool", "install", "-U", "google-colab-cli"]
+
+
+def test_self_install_runs_uv_tool_install_windows_separators(mocker, fake_settings):
+    fake_settings()
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\user\AppData\Roaming\UV\Tools\google-colab-cli\Scripts\python.exe",
+    )
+    run = mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        return_value=mocker.Mock(returncode=0),
+    )
+
+    auto_update.self_install()
+    run.assert_called_once_with(["uv", "tool", "install", "-U", "google-colab-cli"])
 
 
 def test_install_flag_errors_on_unsupported_platform(

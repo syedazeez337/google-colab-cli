@@ -349,7 +349,7 @@ def _install_target(wheel_url: Optional[str] = None) -> str:
 def _get_install_command(wheel_url: Optional[str] = None) -> str:
     """Return the recommended installation command based on the environment."""
     target = _install_target(wheel_url)
-    if is_self_install_supported() and _is_uv_tool_install():
+    if _is_uv_tool_install():
         return f"uv tool install -U {target}"
     return f"pip install --upgrade {target}"
 
@@ -463,7 +463,6 @@ def _windows_launcher_paths() -> list[Path]:
         return []
     candidates = [Path(sys.executable).parent / "colab.exe"]
     return [p for p in candidates if p.is_file()]
-
 
 def _cleanup_stale_windows_launchers() -> None:
     """Best-effort removal of .old launchers left by a prior Windows self-update."""
