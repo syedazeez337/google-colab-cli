@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to check out (defaults to triggering ref)"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   test:
@@ -20,6 +27,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || '' }}
           fetch-depth: 0
 
       - name: Install uv

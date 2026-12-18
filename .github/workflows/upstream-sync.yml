@@ -82,6 +82,21 @@ jobs:
             git commit -m "chore(sync): merge upstream/main (${UPSTREAM_SHA})"
             git push --force-with-lease origin "$SYNC_BRANCH"
 
+            WIN_SENSITIVE=$(git diff --name-only origin/main..HEAD -- \
+              src/colab_cli/auto_update.py \
+              src/colab_cli/commands/files.py \
+              src/colab_cli/commands/ssh.py \
+              src/colab_cli/commands/automation.py \
+              src/colab_cli/runtime.py \
+              src/colab_cli/auth.py \
+              src/colab_cli/state.py \
+              pyproject.toml)
+
+            WIN_SECTION=""
+            if [ -n "$WIN_SENSITIVE" ]; then
+              WIN_SECTION=$(printf "\n### ⚠️ Windows-sensitive files touched\n\`\`\`\n%s\n\`\`\`\nVerify Windows CI passes before merging.\n" "$WIN_SENSITIVE")
+            fi
+
             PR_BODY=$(cat <<EOF
           Automated sync from \`googlecolab/google-colab-cli@main\` (\`${UPSTREAM_SHA}\`).
 
@@ -89,10 +104,10 @@ jobs:
           \`\`\`
           ${COMMIT_LIST}
           \`\`\`
-
+          ${WIN_SECTION}
           ### Notes
           - \`uv.lock\` was regenerated with \`uv lock\` to preserve this fork's pure-Python Windows ARM64 dependency graph.
-          - Review any changes to fork-owned files (\`auto_update.py\`, \`files.py\`, \`runtime.py\`, \`README.md\`, \`pyproject.toml\`) before merging.
+          - Full cross-platform CI (Linux, macOS, Windows x64, Windows ARM64 wheel check, installed-wheel tests, and fork-integrity guards) runs automatically on this sync branch.
           EOF
             )
 
@@ -162,3 +177,11 @@ jobs:
 
             echo "status=conflict" >> "$GITHUB_OUTPUT"
           fi
+
+  verify-ci:
+    name: Run full cross-platform CI on sync branch
+    needs: sync
+    if: needs.sync.outputs.status == 'pr_ready'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.sync.outputs.sync_branch }}
